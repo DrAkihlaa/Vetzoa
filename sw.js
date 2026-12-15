@@ -1,13 +1,13 @@
-const CACHE_NAME = "akhilla-pwa-v5";
+const CACHE_NAME = "akhilla-pwa-v7";
 const STATIC_ASSETS = [
   "./",
   "./index.html",
   "./styles.css",
   "./app.js",
   "./exam-engine.js",
-  "./manifest.json",
-  "./icon-192.png",
-  "./icon-512.png"
+  "./manifest.json?v=20261216b",
+  "./icon-192.png?v=20261216",
+  "./icon-512.png?v=20261216"
 ];
 
 self.addEventListener("install", (event) => {
