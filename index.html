@@ -1,0 +1,102 @@
+<!DOCTYPE html>
+<html lang="ar" dir="rtl" data-theme="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+  <meta name="theme-color" content="#0f766e" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+  <meta name="apple-mobile-web-app-title" content="الأخلّاء" />
+  <title>AKHILLA | الأخلّاء — كلية الطب البيطري</title>
+  <link rel="manifest" href="./manifest.json" />
+  <link rel="icon" type="image/png" href="./icon-192.png" />
+  <link rel="apple-touch-icon" href="./icon-192.png" />
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Amiri:ital,wght@0,400;0,700;1,400&family=Cairo:wght@400;600;700;800;900&family=Plus+Jakarta+Sans:wght@500;600;700;800&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="./styles.css" />
+</head>
+<body>
+  <!-- 1. شاشة التحميل الإسلامية الفاخرة -->
+  <div id="splash-screen" class="splash-overlay" aria-label="جاري التحميل">
+    <div class="splash-pattern"></div>
+    <div class="splash-glow splash-glow-1"></div>
+    <div class="splash-glow splash-glow-2"></div>
+
+    <div class="splash-content">
+      <div class="splash-bismillah">﷽</div>
+
+      <div class="splash-emblem">
+        <div class="splash-ring"></div>
+        <img src="./icon-192.png" alt="شعار الأخلّاء" class="splash-icon" />
+      </div>
+
+      <h1 class="splash-title">AKHILLA <span>| الأخلّاء</span></h1>
+      <p class="splash-faculty">كلية الطب البيطري — جامعة القاهرة</p>
+
+      <div class="splash-dhikr-card">
+        <div class="splash-dhikr-badge">نفحات إيمانية</div>
+        <p id="splash-dhikr-text" class="splash-dhikr-text">﴿ وَقُل رَّبِّ زِدْنِي عِلْمًا ﴾</p>
+        <span id="splash-dhikr-sub" class="splash-dhikr-sub">اللهم علمنا ما ينفعنا وانفعنا بما علمتنا</span>
+      </div>
+
+      <div class="splash-loader-wrap">
+        <div class="splash-loader-bar"><div class="splash-loader-fill"></div></div>
+        <span class="splash-loader-label">جاري تجهيز منصتك التعليمية...</span>
+      </div>
+    </div>
+  </div>
+
+  <!-- 2. بوابة التثبيت الإلزامي من المتصفح (PWA Install Gate) -->
+  <div id="pwa-install-gate" class="install-gate hidden" role="dialog" aria-modal="true" aria-labelledby="install-gate-title">
+    <div class="install-card animate-in">
+      <div class="install-header-badge">تطبيق ويب متقدم (PWA)</div>
+      <div class="install-logo-wrap">
+        <img src="./icon-192.png" alt="تطبيق الأخلّاء" />
+      </div>
+      <h2 id="install-gate-title">يجب تثبيت تطبيق الأخلّاء أولاً</h2>
+      <p class="install-desc">
+        لضمان أفضل سرعة وتجربة مذاكرة متكاملة، يعمل موقع <strong>الأخلّاء</strong> كتطبيق مثبت على جهازك وليس من داخل تبويب المتصفح العادي.
+      </p>
+
+      <button type="button" id="pwa-install-btn" class="btn btn-primary btn-block install-main-btn hidden">
+        تثبيت تطبيق الأخلّاء الآن
+      </button>
+
+      <div class="install-steps-box">
+        <div class="install-step-item">
+          <span class="install-step-tag">أندرويد (Chrome)</span>
+          <p>اضغط على زر <strong>تثبيت تطبيق الأخلّاء الآن</strong> بالأعلى، أو افتح قائمة المتصفح <strong>(⋮)</strong> واختر <strong>تثبيت التطبيق / Install App</strong>.</p>
+        </div>
+        <div class="install-step-item">
+          <span class="install-step-tag">آيفون (Safari)</span>
+          <p>اضغط على زر <strong>المشاركة (Share)</strong> أسفل الشاشة ثم اختر <strong>إضافة إلى الصفحة الرئيسية (Add to Home Screen)</strong>.</p>
+        </div>
+        <div class="install-step-item">
+          <span class="install-step-tag">الكمبيوتر (Chrome / Edge)</span>
+          <p>اضغط على أيقونة <strong>التثبيت</strong> في يمين شريط العنوان بالأعلى ثم اضغط <strong>Install</strong>.</p>
+        </div>
+      </div>
+
+      <div class="install-footer-note">
+        <span>بعد التثبيت، افتح أيقونة <strong>«الأخلّاء»</strong> من الشاشة الرئيسية أو سطح المكتب للدخول مباشرة.</span>
+        <button type="button" id="pwa-recheck-btn" class="btn btn-secondary btn-sm mt-2">لقد قمت بالتثبيت — تحديث الحالة</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- 3. التطبيق الرئيسي -->
+  <div id="app"></div>
+  <div id="modal-root"></div>
+  <div id="toast-root" class="toast-container"></div>
+
+  <script>
+    if ("serviceWorker" in navigator && window.location.protocol !== "file:") {
+      window.addEventListener("load", () => {
+        navigator.serviceWorker.register("./sw.js").catch(() => null);
+      });
+    }
+  </script>
+  <script type="module" src="./app.js"></script>
+</body>
+</html>

@@ -1,0 +1,91 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function userDoc() {
+      return get(/databases/$(database)/documents/users/$(request.auth.uid)).data;
+    }
+
+    function isApproved() {
+      return isSignedIn() && userDoc().accountStatus == 'approved';
+    }
+
+    function isAdmin() {
+      return isApproved() && (userDoc().role == 'super_admin' || userDoc().role == 'admin');
+    }
+
+    function isSuperAdmin() {
+      return isApproved() && userDoc().role == 'super_admin';
+    }
+
+    // 1. المستخدمون (السماح للمعتمدين بقراءة الأعضاء للائحة الشرف وعائلة الأخلّاء)
+    match /users/{uid} {
+      allow read: if isSignedIn() && (request.auth.uid == uid || isApproved());
+
+      allow create: if isSignedIn()
+        && request.auth.uid == uid
+        && request.resource.data.role == 'student'
+        && request.resource.data.accountStatus == 'pending';
+
+      allow update: if (
+          isSignedIn()
+          && request.auth.uid == uid
+          && !request.resource.data.diff(resource.data).affectedKeys().hasAny(['role', 'permissions', 'accountStatus'])
+        )
+        || isSuperAdmin()
+        || (isAdmin() && !request.resource.data.diff(resource.data).affectedKeys().hasAny(['role', 'permissions']));
+
+      allow delete: if isSuperAdmin()
+        || (isAdmin() && ('users.manage' in userDoc().permissions) && resource.data.role != 'super_admin');
+    }
+
+    // 2. الفرق الدراسية
+    match /academicYears/{docId} {
+      allow read: if true;
+      allow write: if isAdmin();
+    }
+
+    // 3. الفصول والمواد والمحاضرات والإعلانات والامتحانات
+    match /semesters/{docId} {
+      allow read: if isApproved();
+      allow write: if isAdmin();
+    }
+
+    match /subjects/{docId} {
+      allow read: if isApproved();
+      allow write: if isAdmin();
+    }
+
+    match /lectures/{docId} {
+      allow read: if isApproved();
+      allow write: if isAdmin();
+    }
+
+    match /announcements/{docId} {
+      allow read: if isApproved();
+      allow write: if isAdmin();
+    }
+
+    match /exams/{docId} {
+      allow read: if isApproved();
+      allow write: if isAdmin();
+    }
+
+    // 4. محاولات ونتائج اختبارات الطلاب
+    match /examAttempts/{docId} {
+      allow read: if isApproved() && (resource.data.uid == request.auth.uid || isAdmin());
+      allow create: if isApproved() && request.resource.data.uid == request.auth.uid;
+      allow update, delete: if isAdmin();
+    }
+
+    // 5. سجل التدقيق
+    match /auditLogs/{docId} {
+      allow read, create: if isAdmin();
+      allow update, delete: if false;
+    }
+  }
+}
