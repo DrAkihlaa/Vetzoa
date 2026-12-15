@@ -244,9 +244,9 @@ export function normalizeQuestion(raw, { allowPassage = true } = {}) {
     const keywords = Array.isArray(src.keywords)
       ? src.keywords.map((k) => String(k ?? "").trim()).filter(Boolean)
       : splitDelimitedList(src.keywords, /[,،\|\n]/);
-    const gradingMode = src.gradingMode === "self" || src.gradingMode === "auto" || src.gradingMode === "keywords"
+    const gradingMode = src.gradingMode === "self" || src.gradingMode === "auto" || src.gradingMode === "keywords" || src.gradingMode === "ai"
       ? src.gradingMode
-      : (keywords.length > 0 ? "keywords" : "self");
+      : "ai";
 
     return {
       type: "essay",
@@ -372,7 +372,129 @@ export function suggestEssayMatchRatio(userAnswer, modelAnswer) {
   return 0;
 }
 
-export function gradeSingleQuestion(rawQ, userAnswer, selfRating = null) {
+export const DEFAULT_AI_CONFIG = {
+  enabled: true,
+  provider: "firebase_ai",
+  model: "gemini-2.5-flash",
+  appCheckSiteKey: "",
+  geminiKey: "",
+  groqModel: "llama-3.3-70b-versatile",
+  groqKey: "",
+  openrouterModel: "meta-llama/llama-3.3-70b-instruct:free",
+  openrouterKey: "",
+  customEndpoint: "",
+  customModel: "",
+  customKey: "",
+  strictness: "balanced"
+};
+
+export function buildEssayGradingPrompt(items, { strictness = "balanced", subjectName = "", examTitle = "" } = {}) {
+  const strictGuide = strictness === "lenient"
+    ? "Be encouraging: if the core scientific idea is correct even briefly or informally, award high partial or full credit."
+    : strictness === "strict"
+      ? "Be academically rigorous: require precise terminology and all major points from the model answer for full credit."
+      : "Be fair and balanced: accept accurate Arabic/English synonyms and valid medical explanations even when phrased differently from the model answer.";
+
+  const payloadItems = items.map((it) => ({
+    key: String(it.key),
+    maxPoints: Number(it.maxPoints || 1),
+    question: String(it.question || ""),
+    modelAnswer: String(it.modelAnswer || ""),
+    keywords: Array.isArray(it.keywords) ? it.keywords : [],
+    passageContext: it.passageContext ? String(it.passageContext).slice(0, 1800) : "",
+    studentAnswer: String(it.studentAnswer || "")
+  }));
+
+  const subjectLine = subjectName ? `Subject / Course: ${subjectName}` : "Subject / Course: Veterinary Medicine & English University Exam";
+  const examLine = examTitle ? `Exam Title: ${examTitle}` : "";
+
+  return `You are an expert academic grader for Cairo University Faculty of Veterinary Medicine.
+${subjectLine}
+${examLine}
+Grade each student essay answer strictly in the context of this subject, comparing against the question, model answer, optional keywords, and optional passage context.
+Note: Each question has its own variable "maxPoints" (e.g., 1, 2, 3, or more). Grade out of that exact maxPoints!
+Grading policy: ${strictGuide}
+
+Return ONLY a valid JSON object (no markdown fences, no extra prose) with this exact schema:
+{
+  "grades": [
+    {
+      "key": "exact key string from input",
+      "earnedPoints": 0.0,
+      "scoreRatio": 0.0,
+      "verdict": "correct | partial | wrong",
+      "feedbackAr": "تقييم واضح ومختصر للطالب باللغة العربية (جملة أو جملتان) يوضح نقاط القوة وما ينقص الإجابة إن وجد",
+      "matchedPoints": ["short point the student covered"],
+      "missingPoints": ["short key point missing, if any"]
+    }
+  ]
+}
+
+Rules:
+- earnedPoints MUST be between 0 and the item's maxPoints (in 0.5 increments, e.g., 0, 0.5, 1, 1.5, 2, 2.5, 3).
+- scoreRatio MUST equal earnedPoints / maxPoints (between 0.0 and 1.0).
+- verdict: "correct" if scoreRatio >= 0.75, "partial" if 0 < scoreRatio < 0.75, "wrong" if earnedPoints == 0.
+- If student answer is completely off-topic, gibberish, or factually wrong, give earnedPoints 0, scoreRatio 0, and verdict "wrong".
+- Keep matchedPoints and missingPoints concise (max 4 short items each).
+
+Items to grade:
+${JSON.stringify(payloadItems)}`;
+}
+
+export function parseAiGradingResponse(rawText, items = []) {
+  let cleaned = String(rawText || "").trim();
+  const fence = cleaned.match(/```(?:json)?\s*([\s\S]*?)```/i);
+  if (fence) cleaned = fence[1].trim();
+
+  const firstBrace = cleaned.indexOf("{");
+  const firstBracket = cleaned.indexOf("[");
+  if (firstBrace !== -1 && (firstBracket === -1 || firstBrace < firstBracket)) {
+    const lastBrace = cleaned.lastIndexOf("}");
+    if (lastBrace > firstBrace) cleaned = cleaned.slice(firstBrace, lastBrace + 1);
+  } else if (firstBracket !== -1) {
+    const lastBracket = cleaned.lastIndexOf("]");
+    if (lastBracket > firstBracket) cleaned = cleaned.slice(firstBracket, lastBracket + 1);
+  }
+
+  const parsed = JSON.parse(cleaned);
+  const arr = Array.isArray(parsed) ? parsed : Array.isArray(parsed?.grades) ? parsed.grades : [];
+  if (arr.length === 0) throw new Error("Empty AI grades array");
+
+  const resultMap = {};
+  arr.forEach((entry, idx) => {
+    if (!entry || typeof entry !== "object") return;
+    const key = String(entry.key ?? items[idx]?.key ?? idx);
+    const matchedItem = items.find((it) => String(it.key) === key) || items[idx] || {};
+    const maxPts = Math.max(0.5, Number(matchedItem.maxPoints || 1));
+
+    let earnedPoints = null;
+    if (entry.earnedPoints !== undefined && entry.earnedPoints !== null && Number.isFinite(Number(entry.earnedPoints))) {
+      earnedPoints = Math.min(maxPts, Math.max(0, Math.round(Number(entry.earnedPoints) * 2) / 2));
+    }
+
+    const rawRatio = Number(entry.scoreRatio ?? entry.score ?? (earnedPoints !== null ? earnedPoints / maxPts : 0));
+    const safeRatio = Number.isFinite(rawRatio) ? Math.min(1, Math.max(0, rawRatio)) : 0;
+    if (earnedPoints === null) {
+      earnedPoints = Math.min(maxPts, Math.max(0, Math.round(maxPts * safeRatio * 2) / 2));
+    }
+    const finalRatio = maxPts > 0 ? Math.min(1, Math.max(0, Math.round((earnedPoints / maxPts) * 100) / 100)) : 0;
+    const verdict = finalRatio >= 0.75 ? "correct" : earnedPoints > 0 ? "partial" : "wrong";
+
+    resultMap[key] = {
+      earnedPoints,
+      maxPoints: maxPts,
+      ratio: finalRatio,
+      verdict,
+      feedbackAr: String(entry.feedbackAr || entry.feedback || "").trim(),
+      matchedPoints: Array.isArray(entry.matchedPoints) ? entry.matchedPoints.map((x) => String(x || "").trim()).filter(Boolean).slice(0, 6) : [],
+      missingPoints: Array.isArray(entry.missingPoints) ? entry.missingPoints.map((x) => String(x || "").trim()).filter(Boolean).slice(0, 6) : [],
+      gradedByAi: true
+    };
+  });
+  return resultMap;
+}
+
+export function gradeSingleQuestion(rawQ, userAnswer, selfRating = null, aiGrade = null) {
   const q = normalizeQuestion(rawQ, { allowPassage: false });
   const maxPoints = Number(q.points || 1);
 
@@ -450,7 +572,27 @@ export function gradeSingleQuestion(rawQ, userAnswer, selfRating = null) {
   // Essay
   const rawUser = String(userAnswer ?? "").trim();
   if (!rawUser) {
-    return { status: "unanswered", earnedPoints: 0, maxPoints, matchedKeywords: [], missedKeywords: [], suggestedSelfRatio: 0, feedbackNote: "" };
+    return { status: "unanswered", earnedPoints: 0, maxPoints, matchedKeywords: [], missedKeywords: [], suggestedSelfRatio: 0, feedbackNote: "", aiFeedback: "", gradedByAi: false, aiModel: "" };
+  }
+
+  if (aiGrade && typeof aiGrade === "object" && (Number.isFinite(Number(aiGrade.earnedPoints)) || Number.isFinite(Number(aiGrade.ratio)))) {
+    const earnedPoints = Number.isFinite(Number(aiGrade.earnedPoints))
+      ? Math.min(maxPoints, Math.max(0, Math.round(Number(aiGrade.earnedPoints) * 2) / 2))
+      : Math.min(maxPoints, Math.max(0, Math.round(maxPoints * Math.min(1, Math.max(0, Number(aiGrade.ratio))) * 2) / 2));
+    const ratio = maxPoints > 0 ? earnedPoints / maxPoints : 0;
+    const status = ratio >= 0.75 ? "correct" : earnedPoints > 0 ? "partial" : "wrong";
+    return {
+      status,
+      earnedPoints,
+      maxPoints,
+      matchedKeywords: Array.isArray(aiGrade.matchedPoints) ? aiGrade.matchedPoints : [],
+      missedKeywords: Array.isArray(aiGrade.missingPoints) ? aiGrade.missingPoints : [],
+      suggestedSelfRatio: ratio,
+      feedbackNote: aiGrade.model ? `تصحيح AI (${aiGrade.model})` : "تصحيح بالذكاء الاصطناعي",
+      aiFeedback: String(aiGrade.feedbackAr || "").trim(),
+      gradedByAi: true,
+      aiModel: String(aiGrade.model || "")
+    };
   }
 
   const keywords = Array.isArray(q.keywords) ? q.keywords.filter(Boolean) : [];
@@ -521,7 +663,7 @@ export function gradeSingleQuestion(rawQ, userAnswer, selfRating = null) {
   };
 }
 
-export function evaluateExamAttempt(rawQuestions, answers, selfRatings = {}) {
+export function evaluateExamAttempt(rawQuestions, answers, selfRatings = {}, aiGrades = {}) {
   const questions = (Array.isArray(rawQuestions) ? rawQuestions : []).map((q) => normalizeQuestion(q));
   let earnedPoints = 0;
   let totalPoints = 0;
@@ -537,7 +679,7 @@ export function evaluateExamAttempt(rawQuestions, answers, selfRatings = {}) {
       const subResults = q.subQuestions.map((sq, subIdx) => {
         const key = `${qIdx}:${subIdx}`;
         const userAns = subAnsArr[subIdx] ?? null;
-        const res = gradeSingleQuestion(sq, userAns, selfRatings[key] ?? null);
+        const res = gradeSingleQuestion(sq, userAns, selfRatings[key] ?? null, aiGrades[key] ?? null);
         totalPoints += res.maxPoints;
         if (res.status === "needs_self_review") {
           pendingSelfReviewItems.push({
@@ -563,7 +705,7 @@ export function evaluateExamAttempt(rawQuestions, answers, selfRatings = {}) {
 
     const key = `${qIdx}`;
     const userAns = answers[qIdx] ?? null;
-    const res = gradeSingleQuestion(q, userAns, selfRatings[key] ?? null);
+    const res = gradeSingleQuestion(q, userAns, selfRatings[key] ?? null, aiGrades[key] ?? null);
     totalPoints += res.maxPoints;
     if (res.status === "needs_self_review") {
       pendingSelfReviewItems.push({
@@ -644,12 +786,29 @@ export function restoreAnswersFromMap(rawQuestions, answersMap) {
 /**
  * Build a complete Firestore-safe examAttempts payload with full questions + answers snapshot.
  */
-export function buildExamAttemptPayload({ exam, examTitle, questions, answers, selfRatings, evalRes, earnedXp }) {
+export function buildExamAttemptPayload({ exam, examTitle, questions, answers, selfRatings, aiGrades, evalRes, earnedXp }) {
   const cleanRatings = {};
   if (selfRatings && typeof selfRatings === "object") {
     for (const [k, v] of Object.entries(selfRatings)) {
       if (v !== null && v !== undefined && Number.isFinite(Number(v))) {
         cleanRatings[String(k)] = Number(v);
+      }
+    }
+  }
+  const cleanAiGrades = {};
+  if (aiGrades && typeof aiGrades === "object") {
+    for (const [k, v] of Object.entries(aiGrades)) {
+      if (v && typeof v === "object" && (Number.isFinite(Number(v.earnedPoints)) || Number.isFinite(Number(v.ratio)))) {
+        cleanAiGrades[String(k)] = {
+          ...(Number.isFinite(Number(v.earnedPoints)) ? { earnedPoints: Number(v.earnedPoints) } : {}),
+          ratio: Number(v.ratio || 0),
+          verdict: String(v.verdict || "partial"),
+          feedbackAr: String(v.feedbackAr || ""),
+          matchedPoints: Array.isArray(v.matchedPoints) ? v.matchedPoints.map((x) => String(x || "")).filter(Boolean) : [],
+          missingPoints: Array.isArray(v.missingPoints) ? v.missingPoints.map((x) => String(x || "")).filter(Boolean) : [],
+          gradedByAi: true,
+          model: String(v.model || "")
+        };
       }
     }
   }
@@ -668,7 +827,8 @@ export function buildExamAttemptPayload({ exam, examTitle, questions, answers, s
     hasFullSnapshot: true,
     questionsSnapshot: (Array.isArray(questions) ? questions : []).map((q) => cleanQuestionForStorage(q)),
     answersMap: flattenAnswersToMap(questions, answers),
-    selfRatingsMap: cleanRatings
+    selfRatingsMap: cleanRatings,
+    aiGradesMap: cleanAiGrades
   };
 }
 
@@ -1027,6 +1187,13 @@ function parseSingleQuestionChunk(chunkLines, sectionHint, keyMap) {
   if (tfPromptTag) {
     hasTfTag = true;
     prompt = prompt.replace(tfPromptTag[0], "").trim();
+  }
+
+  // Extract inline points like "(3 marks)", "(2 pts)", "(3 درجات)" at end of prompt
+  const inlinePtsMatch = prompt.match(/\s*\(\s*([0-9]+(?:\.[0-9]+)?)\s*(?:marks?|pts?|points?|درج(?:ة|ات))\s*\)\s*$/i);
+  if (inlinePtsMatch) {
+    points = Number(inlinePtsMatch[1]) || points;
+    prompt = prompt.replace(inlinePtsMatch[0], "").trim();
   }
 
   // Fallback to bottom Answer Key if no answer yet

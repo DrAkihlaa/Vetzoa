@@ -42,6 +42,9 @@ import {
   evaluateExamAttempt,
   restoreAnswersFromMap,
   buildExamAttemptPayload,
+  DEFAULT_AI_CONFIG,
+  buildEssayGradingPrompt,
+  parseAiGradingResponse,
   parseSmartImport,
   SMART_IMPORT_EXAMPLES,
   AI_PROMPT_TEMPLATE
@@ -1716,8 +1719,487 @@ async function renderSubjectDetail(container, subjectId) {
 }
 
 /* =========================================================
-   13. Interactive Exams & Keyboard-Enabled Runner
+   13. Interactive Exams, AI Essay Grader & Keyboard Runner
    ========================================================= */
+async function loadAiConfig() {
+  try {
+    const snap = await getDoc(doc(db, "appSettings", "ai"));
+    if (snap.exists()) {
+      return { ...DEFAULT_AI_CONFIG, ...snap.data() };
+    }
+  } catch {
+    // Fallback to local cache or default config when Firestore doc/rules aren't deployed yet
+  }
+  try {
+    const localRaw = localStorage.getItem("akhilla_ai_cfg");
+    if (localRaw) {
+      return { ...DEFAULT_AI_CONFIG, ...JSON.parse(localRaw) };
+    }
+  } catch {}
+  return { ...DEFAULT_AI_CONFIG };
+}
+
+async function callAiProvider(promptText, aiConfig, timeoutMs = 24000) {
+  const cfg = { ...DEFAULT_AI_CONFIG, ...(aiConfig || {}) };
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), timeoutMs);
+
+  try {
+    if (cfg.provider === "gemini_studio") {
+      if (!cfg.geminiKey) throw new Error("لم يتم إدخال مفتاح Google AI Studio (Gemini API Key)");
+      const primaryModel = cfg.model || "gemini-2.5-flash";
+      const staticCandidates = [...new Set([primaryModel, "gemini-2.5-flash", "gemini-2.5-flash-lite", "gemini-flash-latest"])];
+
+      const tryGeminiModel = async (modelName) => {
+        const cleanName = String(modelName).replace(/^models\//, "");
+        const res = await fetch(
+          `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(cleanName)}:generateContent?key=${encodeURIComponent(cfg.geminiKey)}`,
+          {
+            method: "POST",
+            signal: ctrl.signal,
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+              contents: [{ role: "user", parts: [{ text: promptText }] }],
+              generationConfig: { responseMimeType: "application/json", temperature: 0.2 }
+            })
+          }
+        );
+        if (res.ok) {
+          const data = await res.json();
+          const rawText = data?.candidates?.[0]?.content?.parts?.[0]?.text || "";
+          return { ok: true, rawText, modelUsed: cleanName };
+        }
+        const errTxt = await res.text().catch(() => "");
+        return { ok: false, status: res.status, msg: `${cleanName} (HTTP ${res.status}): ${errTxt.slice(0, 160)}` };
+      };
+
+      const errors = [];
+      for (const m of staticCandidates) {
+        const attempt = await tryGeminiModel(m);
+        if (attempt.ok) return { rawText: attempt.rawText, modelUsed: attempt.modelUsed };
+        errors.push(attempt);
+        if (attempt.status !== 404 && attempt.status !== 429) {
+          throw new Error(`Gemini API — ${attempt.msg}`);
+        }
+      }
+
+      // If static names 404'd, auto-discover available generateContent Gemini models for this API key
+      try {
+        const listRes = await fetch(`https://generativelanguage.googleapis.com/v1beta/models?key=${encodeURIComponent(cfg.geminiKey)}`, { signal: ctrl.signal });
+        if (listRes.ok) {
+          const listData = await listRes.json();
+          const available = (listData.models || [])
+            .filter((m) => Array.isArray(m.supportedGenerationMethods) && m.supportedGenerationMethods.includes("generateContent") && /gemini/i.test(m.name || ""))
+            .map((m) => String(m.name).replace(/^models\//, ""))
+            .filter((name) => !staticCandidates.includes(name) && !/embedding|imagen|veo|tts|audio/i.test(name))
+            .sort((a, b) => (/flash/i.test(b) ? 1 : 0) - (/flash/i.test(a) ? 1 : 0));
+          for (const m of available.slice(0, 3)) {
+            const attempt = await tryGeminiModel(m);
+            if (attempt.ok) return { rawText: attempt.rawText, modelUsed: attempt.modelUsed };
+            errors.push(attempt);
+          }
+        }
+      } catch {}
+
+      const quotaErr = errors.find((e) => e.status === 429);
+      throw new Error(`Gemini API — ${(quotaErr || errors[0])?.msg || "تعذر الوصول لأي نموذج متاح"}`);
+    }
+
+    if (cfg.provider === "groq") {
+      if (!cfg.groqKey) throw new Error("لم يتم إدخال مفتاح Groq API Key في إعدادات الذكاء الاصطناعي");
+      const modelName = cfg.groqModel || "llama-3.3-70b-versatile";
+      const res = await fetch("https://api.groq.com/openai/v1/chat/completions", {
+        method: "POST",
+        signal: ctrl.signal,
+        headers: {
+          "Authorization": `Bearer ${cfg.groqKey}`,
+          "Content-Type": "application/json"
+        },
+        body: JSON.stringify({
+          model: modelName,
+          temperature: 0.2,
+          response_format: { type: "json_object" },
+          messages: [
+            { role: "system", content: "You are a precise academic exam grader. Always respond with valid JSON only." },
+            { role: "user", content: promptText }
+          ]
+        })
+      });
+      if (!res.ok) {
+        const errTxt = await res.text().catch(() => "");
+        throw new Error(`Groq HTTP ${res.status}: ${errTxt.slice(0, 140)}`);
+      }
+      const data = await res.json();
+      return { rawText: data?.choices?.[0]?.message?.content || "", modelUsed: modelName };
+    }
+
+    if (cfg.provider === "openrouter") {
+      if (!cfg.openrouterKey) throw new Error("لم يتم إدخال مفتاح OpenRouter في إعدادات الذكاء الاصطناعي");
+      const modelName = cfg.openrouterModel || "meta-llama/llama-3.3-70b-instruct:free";
+      const res = await fetch("https://openrouter.ai/api/v1/chat/completions", {
+        method: "POST",
+        signal: ctrl.signal,
+        headers: {
+          "Authorization": `Bearer ${cfg.openrouterKey}`,
+          "Content-Type": "application/json",
+          "HTTP-Referer": window.location.origin,
+          "X-Title": "AKHILLA Platform"
+        },
+        body: JSON.stringify({
+          model: modelName,
+          temperature: 0.2,
+          messages: [
+            { role: "system", content: "You are a precise academic exam grader. Always respond with valid JSON only." },
+            { role: "user", content: promptText }
+          ]
+        })
+      });
+      if (!res.ok) {
+        const errTxt = await res.text().catch(() => "");
+        throw new Error(`OpenRouter HTTP ${res.status}: ${errTxt.slice(0, 120)}`);
+      }
+      const data = await res.json();
+      return { rawText: data?.choices?.[0]?.message?.content || "", modelUsed: modelName };
+    }
+
+    if (cfg.provider === "custom") {
+      if (!cfg.customEndpoint) throw new Error("لم يتم تحديد رابط الـ Proxy في إعدادات الذكاء الاصطناعي");
+      const headers = { "Content-Type": "application/json" };
+      if (cfg.customKey) headers["Authorization"] = `Bearer ${cfg.customKey}`;
+      const res = await fetch(cfg.customEndpoint, {
+        method: "POST",
+        signal: ctrl.signal,
+        headers,
+        body: JSON.stringify({
+          model: cfg.customModel || "default",
+          temperature: 0.2,
+          messages: [
+            { role: "system", content: "You are a precise academic exam grader. Always respond with valid JSON only." },
+            { role: "user", content: promptText }
+          ]
+        })
+      });
+      if (!res.ok) throw new Error(`Custom AI HTTP ${res.status}`);
+      const data = await res.json();
+      const rawText = data?.choices?.[0]?.message?.content || data?.text || data?.output || "";
+      return { rawText, modelUsed: cfg.customModel || "Custom AI" };
+    }
+
+    // Default: Firebase AI Logic (Gemini Developer API Free Tier — Spark plan compatible)
+    if (cfg.appCheckSiteKey && !window.__akhillaAppCheckInited) {
+      const { initializeAppCheck, ReCaptchaV3Provider } = await import("https://www.gstatic.com/firebasejs/13.5.0/firebase-app-check.js");
+      initializeAppCheck(app, {
+        provider: new ReCaptchaV3Provider(cfg.appCheckSiteKey),
+        isTokenAutoRefreshEnabled: true
+      });
+      window.__akhillaAppCheckInited = true;
+    }
+    const { getAI, GoogleAIBackend, getGenerativeModel } = await import("https://www.gstatic.com/firebasejs/13.5.0/firebase-ai.js");
+    const aiInstance = getAI(app, { backend: new GoogleAIBackend() });
+    const primaryModel = cfg.model || "gemini-2.5-flash";
+    const candidates = [...new Set([primaryModel, "gemini-2.5-flash-lite", "gemini-2.0-flash"])];
+    let lastErr = null;
+    for (const modelName of candidates) {
+      try {
+        const model = getGenerativeModel(aiInstance, {
+          model: modelName,
+          generationConfig: { responseMimeType: "application/json", temperature: 0.2 }
+        });
+        const result = await model.generateContent(promptText);
+        return { rawText: result.response.text(), modelUsed: modelName };
+      } catch (err) {
+        lastErr = err;
+        const msg = String(err?.message || "").toLowerCase();
+        if (msg.includes("not found") || msg.includes("429") || msg.includes("quota")) continue;
+        throw err;
+      }
+    }
+    throw lastErr || new Error("Firebase AI failed");
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+async function gradeExamEssaysWithAi(questions, answers, aiConfig, { subjectName = "", examTitle = "" } = {}) {
+  const itemsToGrade = [];
+  questions.forEach((q, qIdx) => {
+    if (q.type === "essay") {
+      const ansText = String(answers[qIdx] || "").trim();
+      if (ansText && q.gradingMode !== "self") {
+        itemsToGrade.push({
+          key: String(qIdx),
+          question: q.q,
+          modelAnswer: q.answer,
+          keywords: q.keywords || [],
+          studentAnswer: ansText,
+          maxPoints: q.points || 1,
+          passageContext: ""
+        });
+      }
+    } else if (q.type === "passage") {
+      const subArr = Array.isArray(answers[qIdx]) ? answers[qIdx] : [];
+      q.subQuestions.forEach((sq, sIdx) => {
+        if (sq.type === "essay") {
+          const ansText = String(subArr[sIdx] || "").trim();
+          if (ansText && sq.gradingMode !== "self") {
+            itemsToGrade.push({
+              key: `${qIdx}:${sIdx}`,
+              question: sq.q,
+              modelAnswer: sq.answer,
+              keywords: sq.keywords || [],
+              studentAnswer: ansText,
+              maxPoints: sq.points || 1,
+              passageContext: q.passage || ""
+            });
+          }
+        }
+      });
+    }
+  });
+
+  if (itemsToGrade.length === 0) return { grades: {}, modelUsed: "", skipped: true };
+
+  const promptText = buildEssayGradingPrompt(itemsToGrade, {
+    strictness: aiConfig?.strictness || "balanced",
+    subjectName,
+    examTitle
+  });
+  const { rawText, modelUsed } = await callAiProvider(promptText, aiConfig);
+  const grades = parseAiGradingResponse(rawText, itemsToGrade);
+  Object.values(grades).forEach((g) => { g.model = modelUsed; });
+  return { grades, modelUsed, skipped: false };
+}
+
+function openAiSettingsModal() {
+  openModal({
+    title: "✨ إعدادات تصحيح المقالي بالذكاء الاصطناعي (AI)",
+    panelClass: "modal-xl",
+    bodyHtml: `<div class="loading-screen" style="min-height:180px;"><div class="spinner"></div><span>جاري تحميل الإعدادات...</span></div>`,
+    onMount: async (close) => {
+      const cfg = await loadAiConfig();
+      const panel = document.querySelector(".modal-panel > div:last-child");
+      if (!panel) return;
+
+      panel.innerHTML = `
+        <div class="alert alert-success text-xs mb-4">
+          <div>
+            <strong>التوصية المجانية الأفضل:</strong> <strong>Firebase AI Logic (Gemini 2.5 Flash)</strong> يعمل مجانًا بدون بطاقة ائتمان وبدون وضع أي مفاتيح سرية في الكود — فقط تأكد من تفعيل <strong>AI Logic ← Gemini Developer API</strong> من لوحة Firebase Console لمشروع <code>akhilaa-2cdb4</code>.
+          </div>
+        </div>
+
+        <form id="ai-settings-form">
+          <label class="flex-row mb-4" style="cursor:pointer;">
+            <input type="checkbox" id="ai-enabled" ${cfg.enabled !== false ? "checked" : ""} />
+            <strong>تفعيل تصحيح الأسئلة المقالية تلقائيًا بالذكاء الاصطناعي</strong>
+          </label>
+
+          <div class="grid grid-cols-2 mb-3">
+            <div class="form-group">
+              <label class="form-label">مزود الذكاء الاصطناعي</label>
+              <select id="ai-provider" class="form-control">
+                <option value="gemini_studio" ${cfg.provider === "gemini_studio" ? "selected" : ""}>Google AI Studio — Gemini مجاني ومباشر (موصى به)</option>
+                <option value="groq" ${cfg.provider === "groq" ? "selected" : ""}>Groq — Llama 3.3 70B مجاني وسريع جداً</option>
+                <option value="openrouter" ${cfg.provider === "openrouter" ? "selected" : ""}>OpenRouter — نماذج مجانية (:free) عبر المتصفح</option>
+                <option value="firebase_ai" ${cfg.provider === "firebase_ai" ? "selected" : ""}>Firebase AI Logic — Google Gemini (يتطلب App Check)</option>
+                <option value="custom" ${cfg.provider === "custom" ? "selected" : ""}>رابط Proxy / Cloudflare Worker مخصص</option>
+              </select>
+            </div>
+            <div class="form-group">
+              <label class="form-label">دقة التصحيح</label>
+              <select id="ai-strictness" class="form-control">
+                <option value="lenient" ${cfg.strictness === "lenient" ? "selected" : ""}>مرن ومشجع للطالب</option>
+                <option value="balanced" ${cfg.strictness === "balanced" ? "selected" : ""}>متوازن (الموصى به)</option>
+                <option value="strict" ${cfg.strictness === "strict" ? "selected" : ""}>دقيق وصارم علميًا</option>
+              </select>
+            </div>
+          </div>
+
+          <div id="ai-box-gemini-studio" class="card mb-4 hidden" style="background:var(--bg-canvas);padding:var(--space-4);">
+            <div class="grid grid-cols-2">
+              <div class="form-group" style="margin-bottom:0;">
+                <label class="form-label">نموذج Gemini المجاني</label>
+                <select id="ai-gs-model" class="form-control">
+                  <option value="gemini-2.5-flash" ${cfg.model === "gemini-2.5-flash" ? "selected" : ""}>gemini-2.5-flash (الأفضل والأذكى — موصى به)</option>
+                  <option value="gemini-2.5-flash-lite" ${cfg.model === "gemini-2.5-flash-lite" ? "selected" : ""}>gemini-2.5-flash-lite (أسرع وبحدود مجانية أعلى)</option>
+                  <option value="gemini-flash-latest" ${cfg.model === "gemini-flash-latest" ? "selected" : ""}>gemini-flash-latest (تلقائي لأحدث نسخة)</option>
+                </select>
+              </div>
+              <div class="form-group" style="margin-bottom:0;">
+                <label class="form-label">مفتاح Google AI Studio (مجاني)</label>
+                <input id="ai-gs-key" type="password" class="form-control mono text-xs" value="${esc(cfg.geminiKey || "")}" placeholder="AIzaSy..." />
+              </div>
+            </div>
+            <span class="form-hint mt-2">احصل على مفتاح مجاني في ثوانٍ بدون بطاقة بنكية من <a href="https://aistudio.google.com/apikey" target="_blank" rel="noopener" style="color:var(--primary-light);text-decoration:underline;">aistudio.google.com/apikey</a> ثم الصقه هنا — يعمل مباشرة من المتصفح بدون App Check.</span>
+          </div>
+
+          <div id="ai-box-groq" class="card mb-4 hidden" style="background:var(--bg-canvas);padding:var(--space-4);">
+            <div class="grid grid-cols-2">
+              <div class="form-group" style="margin-bottom:0;">
+                <label class="form-label">نموذج Groq المجاني</label>
+                <select id="ai-groq-model" class="form-control">
+                  <option value="llama-3.3-70b-versatile" ${cfg.groqModel === "llama-3.3-70b-versatile" ? "selected" : ""}>llama-3.3-70b-versatile (ممتاز للعربي والإنجليزي)</option>
+                  <option value="llama-3.1-8b-instant" ${cfg.groqModel === "llama-3.1-8b-instant" ? "selected" : ""}>llama-3.1-8b-instant (فائق السرعة)</option>
+                </select>
+              </div>
+              <div class="form-group" style="margin-bottom:0;">
+                <label class="form-label">مفتاح Groq API Key (مجاني)</label>
+                <input id="ai-groq-key" type="password" class="form-control mono text-xs" value="${esc(cfg.groqKey || "")}" placeholder="gsk_..." />
+              </div>
+            </div>
+            <span class="form-hint mt-2">احصل على مفتاح مجاني من <a href="https://console.groq.com/keys" target="_blank" rel="noopener" style="color:var(--primary-light);text-decoration:underline;">console.groq.com/keys</a> بدون بطاقة بنكية — يعمل مباشرة من المتصفح.</span>
+          </div>
+
+          <div id="ai-box-firebase" class="card mb-4" style="background:var(--bg-canvas);padding:var(--space-4);">
+            <div class="grid grid-cols-2">
+              <div class="form-group" style="margin-bottom:0;">
+                <label class="form-label">نموذج Gemini المجاني</label>
+                <select id="ai-fb-model" class="form-control">
+                  <option value="gemini-2.5-flash" ${cfg.model === "gemini-2.5-flash" ? "selected" : ""}>gemini-2.5-flash (الأفضل والأذكى — موصى به)</option>
+                  <option value="gemini-2.5-flash-lite" ${cfg.model === "gemini-2.5-flash-lite" ? "selected" : ""}>gemini-2.5-flash-lite (أسرع وبحدود مجانية أعلى)</option>
+                  <option value="gemini-flash-latest" ${cfg.model === "gemini-flash-latest" ? "selected" : ""}>gemini-flash-latest (تلقائي لأحدث نسخة)</option>
+                </select>
+              </div>
+              <div class="form-group" style="margin-bottom:0;">
+                <label class="form-label">مفتاح App Check reCAPTCHA v3 (اختياري)</label>
+                <input id="ai-fb-appcheck" class="form-control mono text-xs" value="${esc(cfg.appCheckSiteKey || "")}" placeholder="اتركه فارغًا إذا كان App Check غير مُلزم (Unenforced)" />
+              </div>
+            </div>
+            <span class="form-hint mt-2">إذا ظهر خطأ 401 App Check: افتح Firebase Console ← App Check ← APIs ← Firebase AI Logic واضغط <strong>Unenforce</strong> (أو ضع مفتاح reCAPTCHA v3 هنا).</span>
+          </div>
+
+          <div id="ai-box-openrouter" class="card mb-4 hidden" style="background:var(--bg-canvas);padding:var(--space-4);">
+            <div class="grid grid-cols-2">
+              <div class="form-group">
+                <label class="form-label">النموذج المجاني على OpenRouter</label>
+                <input id="ai-or-model" class="form-control mono text-xs" value="${esc(cfg.openrouterModel || "meta-llama/llama-3.3-70b-instruct:free")}" placeholder="meta-llama/llama-3.3-70b-instruct:free" />
+                <span class="form-hint">أمثلة مجانية: <code>meta-llama/llama-3.3-70b-instruct:free</code> أو <code>deepseek/deepseek-chat-v3-0324:free</code></span>
+              </div>
+              <div class="form-group">
+                <label class="form-label">مفتاح OpenRouter API Key</label>
+                <input id="ai-or-key" type="password" class="form-control mono text-xs" value="${esc(cfg.openrouterKey || "")}" placeholder="sk-or-v1-..." />
+              </div>
+            </div>
+          </div>
+
+          <div id="ai-box-custom" class="card mb-4 hidden" style="background:var(--bg-canvas);padding:var(--space-4);">
+            <div class="grid grid-cols-3">
+              <div class="form-group">
+                <label class="form-label">رابط الـ Endpoint (OpenAI Format)</label>
+                <input id="ai-cu-url" class="form-control mono text-xs" value="${esc(cfg.customEndpoint || "")}" placeholder="https://your-worker.workers.dev/v1/chat/completions" />
+              </div>
+              <div class="form-group">
+                <label class="form-label">اسم النموذج</label>
+                <input id="ai-cu-model" class="form-control mono text-xs" value="${esc(cfg.customModel || "")}" placeholder="llama-3.3-70b-versatile" />
+              </div>
+              <div class="form-group">
+                <label class="form-label">مفتاح اختياري (Bearer)</label>
+                <input id="ai-cu-key" type="password" class="form-control mono text-xs" value="${esc(cfg.customKey || "")}" />
+              </div>
+            </div>
+          </div>
+
+          <div id="ai-test-result" class="hidden mb-4"></div>
+
+          <div class="modal-footer" style="justify-content:space-between;flex-wrap:wrap;">
+            <button type="button" class="btn btn-outline" id="ai-test-btn">${ico("sparkles", "ico-sm")} اختبار الاتصال الآن</button>
+            <button type="submit" class="btn btn-primary" id="ai-save-btn">${esc(t("save"))}</button>
+          </div>
+        </form>`;
+
+      const provSel = document.getElementById("ai-provider");
+      const syncBoxes = () => {
+        document.getElementById("ai-box-gemini-studio").classList.toggle("hidden", provSel.value !== "gemini_studio");
+        document.getElementById("ai-box-groq").classList.toggle("hidden", provSel.value !== "groq");
+        document.getElementById("ai-box-firebase").classList.toggle("hidden", provSel.value !== "firebase_ai");
+        document.getElementById("ai-box-openrouter").classList.toggle("hidden", provSel.value !== "openrouter");
+        document.getElementById("ai-box-custom").classList.toggle("hidden", provSel.value !== "custom");
+      };
+      provSel.onchange = syncBoxes;
+      syncBoxes();
+
+      const readFormCfg = () => ({
+        enabled: document.getElementById("ai-enabled").checked,
+        provider: provSel.value,
+        model: provSel.value === "gemini_studio"
+          ? document.getElementById("ai-gs-model").value
+          : document.getElementById("ai-fb-model").value,
+        geminiKey: document.getElementById("ai-gs-key").value.trim(),
+        groqModel: document.getElementById("ai-groq-model").value,
+        groqKey: document.getElementById("ai-groq-key").value.trim(),
+        appCheckSiteKey: document.getElementById("ai-fb-appcheck").value.trim(),
+        openrouterModel: document.getElementById("ai-or-model").value.trim() || "meta-llama/llama-3.3-70b-instruct:free",
+        openrouterKey: document.getElementById("ai-or-key").value.trim(),
+        customEndpoint: document.getElementById("ai-cu-url").value.trim(),
+        customModel: document.getElementById("ai-cu-model").value.trim(),
+        customKey: document.getElementById("ai-cu-key").value.trim(),
+        strictness: document.getElementById("ai-strictness").value
+      });
+
+      document.getElementById("ai-test-btn").onclick = async () => {
+        const testBtn = document.getElementById("ai-test-btn");
+        const box = document.getElementById("ai-test-result");
+        const tempCfg = readFormCfg();
+        testBtn.disabled = true;
+        box.className = "alert alert-warning text-xs mb-4";
+        box.textContent = "جاري إرسال سؤال تجريبي لنموذج الذكاء الاصطناعي...";
+        const t0 = performance.now();
+        try {
+          const samplePrompt = buildEssayGradingPrompt([{
+            key: "test",
+            question: "Why does the urinary bladder have transitional epithelium?",
+            modelAnswer: "Because it allows the bladder to stretch without tearing and prevents urine leakage.",
+            keywords: ["stretch", "leakage"],
+            studentAnswer: "It helps the bladder expand when full and stops urine from leaking out.",
+            maxPoints: 2
+          }], { strictness: tempCfg.strictness });
+          const { rawText, modelUsed } = await callAiProvider(samplePrompt, tempCfg, 18000);
+          const parsed = parseAiGradingResponse(rawText, [{ key: "test" }]);
+          const dt = ((performance.now() - t0) / 1000).toFixed(1);
+          box.className = "alert alert-success text-xs mb-4";
+          box.innerHTML = `<strong>✓ نجح الاتصال! (${esc(modelUsed)} في ${dt} ثانية)</strong><br/>النتيجة التجريبية: ${Math.round((parsed.test?.ratio || 0) * 100)}% — ${esc(parsed.test?.feedbackAr || "")}`;
+        } catch (err) {
+          const msg = String(err?.message || "Unknown error");
+          const isAppCheck = /app\s*check|401/i.test(msg);
+          box.className = "alert alert-danger text-xs mb-4";
+          box.innerHTML = isAppCheck
+            ? `<strong>✕ خطأ App Check (401):</strong> مشروع Firebase يفرض App Check على Firebase AI Logic.<br/><strong>الحل السريع:</strong> افتح Firebase Console ← <strong>App Check</strong> ← <strong>APIs</strong> ← <strong>Firebase AI Logic</strong> واضغط <strong>Unenforce</strong> (أو أضف مفتاح reCAPTCHA v3 في الخانة أعلاه).`
+            : `<strong>✕ تعذر الاتصال بالنموذج:</strong> ${esc(msg)}<br/><span class="text-muted">إذا اخترت Firebase AI Logic، تأكد من تفعيل <strong>AI Logic ← Gemini Developer API</strong> من Firebase Console.</span>`;
+        } finally {
+          testBtn.disabled = false;
+        }
+      };
+
+      document.getElementById("ai-settings-form").onsubmit = async (e) => {
+        e.preventDefault();
+        const saveBtn = document.getElementById("ai-save-btn");
+        saveBtn.disabled = true;
+        const plainCfg = readFormCfg();
+        try {
+          localStorage.setItem("akhilla_ai_cfg", JSON.stringify(plainCfg));
+        } catch {}
+        try {
+          await setDoc(doc(db, "appSettings", "ai"), {
+            ...plainCfg,
+            updatedAt: serverTimestamp(),
+            updatedBy: state.user.uid
+          });
+          await logAudit("AI_SETTINGS_UPDATED", "appSettings", "ai", { provider: provSel.value });
+          toast("تم حفظ إعدادات الذكاء الاصطناعي بنجاح!", "success");
+          close();
+        } catch (err) {
+          if (err?.code === "permission-denied") {
+            toast("تم حفظ الإعدادات محليًا على هذا الجهاز (ارفع firestore.rules للمزامنة مع كل المستخدمين).", "warning");
+            close();
+            return;
+          }
+          toast(mapError(err), "error");
+          saveBtn.disabled = false;
+        }
+      };
+    }
+  });
+}
+
 function renderReviewItemCard(res, labelNum, { legacyNoAnswers = false } = {}) {
   const q = res.question;
   const statusMap = {
@@ -1814,6 +2296,15 @@ function renderReviewItemCard(res, labelNum, { legacyNoAnswers = false } = {}) {
           </div>
         </div>
       </div>
+      ${res.aiFeedback ? `
+        <div class="alert alert-success mb-3" style="background:rgba(20,184,166,0.1);border-color:var(--border-strong);">
+          <div>
+            <div class="flex-row flex-wrap mb-1">
+              <span class="badge badge-info">${ico("sparkles", "ico-sm")} تصحيح الذكاء الاصطناعي${res.aiModel ? ` (${esc(res.aiModel)})` : ""}</span>
+            </div>
+            <p class="text-sm" dir="auto">${esc(res.aiFeedback)}</p>
+          </div>
+        </div>` : ""}
       ${(res.matchedKeywords.length > 0 || res.missedKeywords.length > 0) ? `
         <div class="flex-row flex-wrap mb-3" style="gap:6px;">
           ${res.matchedKeywords.map((kw) => `<span class="kw-chip hit">${ico("check", "ico-sm")} ${esc(kw)}</span>`).join("")}
@@ -1973,7 +2464,7 @@ async function renderExamAttemptReview(container, attemptId) {
   if (Array.isArray(attempt.questionsSnapshot) && attempt.questionsSnapshot.length > 0) {
     const questions = attempt.questionsSnapshot.map((q) => normalizeQuestion(q));
     const restoredAnswers = restoreAnswersFromMap(questions, attempt.answersMap);
-    const evalRes = evaluateExamAttempt(questions, restoredAnswers, attempt.selfRatingsMap || {});
+    const evalRes = evaluateExamAttempt(questions, restoredAnswers, attempt.selfRatingsMap || {}, attempt.aiGradesMap || {});
     renderGradedExamView(container, {
       examTitle: attempt.examTitle || "اختبار",
       examId: attempt.examId || "",
@@ -2182,6 +2673,11 @@ async function renderExamRunner(container, examId) {
   }
 
   const exam = { id: snap.id, ...snap.data() };
+  const subSnap = exam.subjectId ? await getDoc(doc(db, "subjects", exam.subjectId)).catch(() => null) : null;
+  const subjectObj = subSnap && subSnap.exists() ? subSnap.data() : null;
+  const subjectLabel = subjectObj
+    ? [subjectObj.code, subjectObj.nameAr, subjectObj.nameEn].filter(Boolean).join(" — ")
+    : "";
   const rawQuestions = Array.isArray(exam.questions) ? exam.questions : [];
   const questions = rawQuestions.map((q) => normalizeQuestion(q));
   const examStats = getExamStats({ questions });
@@ -2197,6 +2693,7 @@ async function renderExamRunner(container, examId) {
     q.type === "passage" ? new Array(q.subQuestions.length).fill(null) : null
   );
   const selfRatings = {};
+  let aiGrades = {};
   let remainingSec = Number(exam.durationMinutes || 0) > 0 ? Number(exam.durationMinutes) * 60 : null;
   let submitted = false;
   let passageFontSize = 1.02;
@@ -2361,7 +2858,7 @@ async function renderExamRunner(container, examId) {
   }
 
   async function finalizeAndSaveExam() {
-    const finalEval = evaluateExamAttempt(questions, answers, selfRatings);
+    const finalEval = evaluateExamAttempt(questions, answers, selfRatings, aiGrades);
     const maxXp = exam.xpReward !== undefined && exam.xpReward !== null ? Math.max(0, Number(exam.xpReward)) : 80;
     const earnedXp = maxXp > 0 ? Math.max(Math.min(10, maxXp), Math.round((finalEval.percentage / 100) * maxXp)) : 0;
     const examTitle = pick(exam, "title");
@@ -2375,6 +2872,7 @@ async function renderExamRunner(container, examId) {
         questions,
         answers,
         selfRatings,
+        aiGrades,
         evalRes: finalEval,
         earnedXp
       }),
@@ -2482,7 +2980,36 @@ async function renderExamRunner(container, examId) {
     const mRoot = document.getElementById("modal-root");
     if (mRoot) mRoot.innerHTML = "";
 
-    const initialEval = evaluateExamAttempt(questions, answers, selfRatings);
+    const aiConfig = await loadAiConfig();
+    const hasAiEssayCandidate = aiConfig.enabled !== false && questions.some((q, qIdx) => {
+      if (q.type === "essay") return String(answers[qIdx] || "").trim() && q.gradingMode !== "self";
+      if (q.type === "passage") {
+        const subArr = Array.isArray(answers[qIdx]) ? answers[qIdx] : [];
+        return q.subQuestions.some((sq, sIdx) => sq.type === "essay" && String(subArr[sIdx] || "").trim() && sq.gradingMode !== "self");
+      }
+      return false;
+    });
+
+    if (hasAiEssayCandidate) {
+      container.innerHTML = `
+        <div class="card" style="text-align:center;padding:3rem 1.5rem;border-color:var(--border-strong);">
+          <div class="spinner" style="margin:0 auto 1.25rem;width:42px;height:42px;"></div>
+          <h2 class="mb-2">${ico("sparkles")} جاري تصحيح الأسئلة المقالية بالذكاء الاصطناعي...</h2>
+          <p class="text-sm text-muted">يقوم النموذج الذكي (${esc(aiConfig.provider === "openrouter" ? aiConfig.openrouterModel : aiConfig.model || "Gemini 2.5 Flash")}) بتقييم إجاباتك ومقارنتها بالإجابة النموذجية، لحظات قليلة وتظهر النتيجة كاملة.</p>
+        </div>`;
+      window.scrollTo({ top: 0, behavior: "smooth" });
+      try {
+        const aiRes = await gradeExamEssaysWithAi(questions, answers, aiConfig, {
+          subjectName: subjectLabel,
+          examTitle: pick(exam, "title")
+        });
+        aiGrades = aiRes.grades || {};
+      } catch {
+        toast("تعذر الاتصال بالذكاء الاصطناعي حاليًا — تم التحويل لنظام التقييم الاحتياطي.", "warning");
+      }
+    }
+
+    const initialEval = evaluateExamAttempt(questions, answers, selfRatings, aiGrades);
     if (initialEval.pendingSelfReviewItems.length > 0) {
       renderSelfReviewScreen(initialEval);
       return;
@@ -2864,6 +3391,7 @@ async function renderAdminOverview(container) {
         <a href="#/admin/users" class="btn btn-primary btn-sm">${ico("users", "ico-sm")} ${esc(t("adminUsers"))}</a>
         <a href="#/admin/academic" class="btn btn-secondary btn-sm">${ico("layers", "ico-sm")} ${esc(t("adminAcademic"))}</a>
         <a href="#/admin/exams" class="btn btn-outline btn-sm">${ico("exam", "ico-sm")} ${esc(t("adminExams"))}</a>
+        <button type="button" class="btn btn-secondary btn-sm" id="overview-ai-btn">${ico("sparkles", "ico-sm")} إعدادات الذكاء الاصطناعي</button>
       </div>
     </div>
     <section class="grid grid-cols-4">
@@ -2872,6 +3400,7 @@ async function renderAdminOverview(container) {
       <div class="card stat-card"><div><span class="text-xs text-muted fw-bold">${esc(t("pendingUsers"))}</span><div class="stat-value text-warning">${usersSnap ? users.filter((u) => u.accountStatus === "pending").length : "—"}</div></div><div class="stat-icon">${ico("clock", "ico-lg")}</div></div>
       <div class="card stat-card"><div><span class="text-xs text-muted fw-bold">المواد / المحاضرات / الاختبارات</span><div class="stat-value text-primary-brand">${subjSnap ? subjSnap.size : 0} / ${lecsSnap ? lecsSnap.size : 0} / ${examsSnap ? examsSnap.size : 0}</div></div><div class="stat-icon">${ico("layers", "ico-lg")}</div></div>
     </section>`;
+  container.querySelector("#overview-ai-btn")?.addEventListener("click", openAiSettingsModal);
 }
 
 async function renderAdminUsers(container) {
@@ -3642,7 +4171,7 @@ async function renderAdminAcademic(container, selectedSubjectId = null) {
 function createEmptyQuestionDraft(type = "mcq") {
   if (type === "tf") return { type: "tf", q: "", imageUrl: "", answer: true, points: 1, explanation: "" };
   if (type === "term") return { type: "term", q: "", imageUrl: "", answer: "", acceptedAnswers: [], fuzzyMatch: true, caseSensitive: false, points: 1, explanation: "" };
-  if (type === "essay") return { type: "essay", q: "", imageUrl: "", answer: "", keywords: [], gradingMode: "keywords", points: 2, explanation: "" };
+  if (type === "essay") return { type: "essay", q: "", imageUrl: "", answer: "", keywords: [], gradingMode: "ai", points: 2, explanation: "" };
   if (type === "passage") return { type: "passage", title: "Read the following passage carefully and answer the questions below:", passage: "", imageUrl: "", subQuestions: [createEmptyQuestionDraft("mcq")] };
   return { type: "mcq", q: "", imageUrl: "", options: ["", "", "", ""], answer: 0, points: 1, explanation: "" };
 }
@@ -3723,8 +4252,9 @@ function renderSingleBuilderFieldsHtml(draft, prefix = "main", isSub = false, su
         <div class="form-group">
           <label class="form-label">نظام تقييم السؤال المقالي</label>
           <select class="form-control" data-b-field="gradingMode" ${subAttr}>
-            <option value="keywords" ${draft.gradingMode === "keywords" ? "selected" : ""}>تلقائي بالكلمات المفتاحية (إن وُجدت)</option>
-            <option value="self" ${draft.gradingMode === "self" ? "selected" : ""}>مقارنة ذاتية مقفلة أمام الإجابة النموذجية</option>
+            <option value="ai" ${!draft.gradingMode || draft.gradingMode === "ai" ? "selected" : ""}>✨ تصحيح ذكي بالـ AI (تلقائي)</option>
+            <option value="keywords" ${draft.gradingMode === "keywords" ? "selected" : ""}>تلقائي بالكلمات المفتاحية فقط</option>
+            <option value="self" ${draft.gradingMode === "self" ? "selected" : ""}>مقارنة ذاتية مقفلة أمام النموذج</option>
             <option value="auto" ${draft.gradingMode === "auto" ? "selected" : ""}>تلقائي بالتطابق المعنوي مع النموذج</option>
           </select>
         </div>
@@ -3783,8 +4313,9 @@ async function renderAdminExams(container, selectedExamId = null) {
     <div class="page-header">
       <div>
         <h1 class="page-title">${esc(t("adminExams"))}</h1>
-        <p class="page-subtitle">أنشئ اختبارات متكاملة (اختيار، صح وغلط، مصطلح، مقالي، وقطع إنجليزي) يدويًا أو بالاستيراد الذكي</p>
+        <p class="page-subtitle">أنشئ اختبارات متكاملة (اختيار، صح وغلط، مصطلح، مقالي بالـ AI، وقطع إنجليزي) يدويًا أو بالاستيراد الذكي</p>
       </div>
+      <button type="button" class="btn btn-outline btn-sm" id="ai-settings-open-btn">${ico("sparkles", "ico-sm")} إعدادات تصحيح المقالي بالـ AI</button>
     </div>
 
     <div class="card mb-6">
@@ -4199,6 +4730,8 @@ async function renderAdminExams(container, selectedExamId = null) {
     renderQuestionsList();
   }
 
+  container.querySelector("#ai-settings-open-btn")?.addEventListener("click", openAiSettingsModal);
+
   container.querySelector("#create-exam-form").onsubmit = async (e) => {
     e.preventDefault();
     const d = Object.fromEntries(new FormData(e.target));
@@ -4457,6 +4990,7 @@ async function renderAdminExams(container, selectedExamId = null) {
                                 <select class="form-control text-xs" style="width:auto;padding:0.25rem 0.5rem;" data-p-idx="${idx}" data-p-sub="${sIdx}" data-p-type>
                                   ${SUB_QUESTION_TYPES.map((st) => `<option value="${st}" ${sq.type === st ? "selected" : ""}>${esc(QUESTION_TYPES[st].shortAr)}</option>`).join("")}
                                 </select>
+                                <input type="number" step="0.5" min="0.5" class="form-control text-xs" style="width:74px;padding:0.25rem 0.45rem;" data-p-idx="${idx}" data-p-sub="${sIdx}" data-p-pts value="${esc(sq.points ?? 1)}" title="درجة السؤال" />
                                 ${subWarn ? `<span class="badge badge-warning">راجع الإجابة</span>` : ""}
                               </div>
                               <button type="button" class="btn btn-danger btn-sm" style="padding:2px 8px;" data-p-del-sub="${idx}:${sIdx}">×</button>
@@ -4477,6 +5011,7 @@ async function renderAdminExams(container, selectedExamId = null) {
                         <select class="form-control text-xs" style="width:auto;padding:0.25rem 0.55rem;" data-p-idx="${idx}" data-p-type>
                           ${SUB_QUESTION_TYPES.map((st) => `<option value="${st}" ${item.type === st ? "selected" : ""}>${esc(QUESTION_TYPES[st].shortAr)}</option>`).join("")}
                         </select>
+                        <input type="number" step="0.5" min="0.5" class="form-control text-xs" style="width:78px;padding:0.25rem 0.45rem;" data-p-idx="${idx}" data-p-pts value="${esc(item.points ?? 1)}" title="درجة السؤال" />
                         ${hasWarn ? `<span class="badge badge-warning">راجع الإجابة</span>` : ""}
                       </div>
                       <button type="button" class="btn btn-danger btn-sm" data-p-del="${idx}">حذف</button>
@@ -4539,6 +5074,12 @@ async function renderAdminExams(container, selectedExamId = null) {
             inp.oninput = () => {
               const tObj = getTarget(inp);
               if (tObj) tObj.keywords = inp.value.split(/[,،\|\n]/).map((s) => s.trim()).filter(Boolean);
+            };
+          });
+          previewArea.querySelectorAll("[data-p-pts]").forEach((inp) => {
+            inp.oninput = () => {
+              const tObj = getTarget(inp);
+              if (tObj) tObj.points = Math.max(0.5, Number(inp.value || 1));
             };
           });
           previewArea.querySelectorAll("[data-p-ptitle]").forEach((inp) => {

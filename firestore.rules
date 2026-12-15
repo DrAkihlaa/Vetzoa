@@ -82,7 +82,13 @@ service cloud.firestore {
       allow update, delete: if isAdmin();
     }
 
-    // 5. سجل التدقيق
+    // 5. إعدادات المنصة (مثل إعدادات الذكاء الاصطناعي)
+    match /appSettings/{docId} {
+      allow read: if isApproved();
+      allow write: if isAdmin();
+    }
+
+    // 6. سجل التدقيق
     match /auditLogs/{docId} {
       allow read, create: if isAdmin();
       allow update, delete: if false;
