@@ -305,8 +305,46 @@ let registrationInProgress = false;
 let unsubProfile = null;
 let activeTimerInterval = null;
 let activeKeyHandler = null;
+let activeDraftCleanup = null;
+
+/* ---- Exam draft (resume later) — stored on this device, per user + exam ---- */
+const EXAM_DRAFT_PREFIX = "akhilla_exam_draft_";
+function examDraftKey(uid, examId) { return `${EXAM_DRAFT_PREFIX}${uid}_${examId}`; }
+function readExamDraft(uid, examId) {
+  try {
+    const raw = localStorage.getItem(examDraftKey(uid, examId));
+    if (!raw) return null;
+    const d = JSON.parse(raw);
+    return d && d.v === 1 && Array.isArray(d.answers) ? d : null;
+  } catch { return null; }
+}
+function writeExamDraft(uid, examId, data) {
+  try { localStorage.setItem(examDraftKey(uid, examId), JSON.stringify(data)); return true; } catch { return false; }
+}
+function clearExamDraft(uid, examId) {
+  try { localStorage.removeItem(examDraftKey(uid, examId)); } catch { /* ignore */ }
+}
+function draftHasAnswers(draft) {
+  const filled = (v) => (Array.isArray(v) ? v.some(filled) : v !== null && v !== undefined && String(v).trim() !== "");
+  return Boolean(draft && draft.answers.some(filled));
+}
+// Draft worth offering "resume" for: has answers, or a timed attempt whose clock hasn't run out
+function getResumableDraft(uid, examId) {
+  const d = readExamDraft(uid, examId);
+  if (!d) return null;
+  if (draftHasAnswers(d)) return d;
+  if (d.deadlineAt && Number(d.deadlineAt) > Date.now()) return d;
+  return null;
+}
+function examSignature(questions) {
+  const s = questions.map((q) => `${q.type}|${q.q || ""}|${(q.options || []).length}|${(q.subQuestions || []).map((sq) => `${sq.type}:${sq.q || ""}`).join("~")}`).join("##");
+  let h = 5381;
+  for (let i = 0; i < s.length; i++) h = ((h << 5) + h + s.charCodeAt(i)) | 0;
+  return `${questions.length}:${h}`;
+}
 
 function cleanupInteractive() {
+  if (activeDraftCleanup) { const fn = activeDraftCleanup; activeDraftCleanup = null; try { fn(); } catch { /* ignore */ } }
   if (activeTimerInterval) { clearInterval(activeTimerInterval); activeTimerInterval = null; }
   if (activeKeyHandler) { window.removeEventListener("keydown", activeKeyHandler); activeKeyHandler = null; }
 }
@@ -2635,6 +2673,7 @@ async function renderExamsList(container, selectedSubjectId = "all", activeTab =
           const qCount = exStats.itemCount;
           const myAttempts = attempts.filter((a) => a.examId === ex.id);
           const latestAttempt = myAttempts[0] || null;
+          const savedDraftForCard = getResumableDraft(state.user.uid, ex.id);
           const bestPct = myAttempts.length > 0 ? Math.max(...myAttempts.map((a) => Number(a.percentage || 0))) : null;
           const activeTypePills = Object.entries(exStats.byType)
             .filter(([, cnt]) => cnt > 0)
@@ -2669,10 +2708,12 @@ async function renderExamsList(container, selectedSubjectId = "all", activeTab =
                     </div>
                     <div class="progress-track" style="height:6px;"><div class="progress-fill" style="width:${bestPct}%"></div></div>
                   </div>` : ""}
+                ${savedDraftForCard ? `<div class="text-xs mb-2"><span class="badge badge-warning">محاولة محفوظة</span> ${savedDraftForCard.deadlineAt ? `<span class="text-muted">الوقت شغّال — ينتهي ${new Date(Number(savedDraftForCard.deadlineAt)).toLocaleTimeString(state.lang === "ar" ? "ar-EG" : "en-US", { hour: "2-digit", minute: "2-digit" })}</span>` : ""}</div>` : ""}
                 <div class="flex-row" style="gap:8px;">
                   <a href="#/exams/${encodeURIComponent(ex.id)}" class="btn btn-primary ${qCount === 0 ? "disabled" : ""}" style="flex:1;">
-                    ${ico("play", "ico-sm")} ${bestPct !== null ? esc(t("retakeExam")) : esc(t("startExam"))}
+                    ${ico("play", "ico-sm")} ${savedDraftForCard ? "استكمال المحاولة" : bestPct !== null ? esc(t("retakeExam")) : esc(t("startExam"))}
                   </a>
+                  ${savedDraftForCard ? `<button type="button" class="btn btn-outline" data-discard-draft="${esc(ex.id)}" title="حذف التقدم المحفوظ">✕</button>` : ""}
                   ${latestAttempt ? `<a href="#/exams/review/${encodeURIComponent(latestAttempt.id)}" class="btn btn-outline" title="${esc(t("reviewLastAttempt"))}">${ico("eye", "ico-sm")}</a>` : ""}
                 </div>
               </div>
@@ -2685,6 +2726,13 @@ async function renderExamsList(container, selectedSubjectId = "all", activeTab =
   });
   container.querySelectorAll("[data-ex-sub]").forEach((btn) => {
     btn.onclick = () => renderExamsList(container, btn.dataset.exSub, activeTab);
+  });
+  container.querySelectorAll("[data-discard-draft]").forEach((btn) => {
+    btn.onclick = () => {
+      if (!window.confirm("حذف الإجابات المحفوظة لهذا الاختبار؟")) return;
+      clearExamDraft(state.user.uid, btn.dataset.discardDraft);
+      renderExamsList(container, selectedSubjectId, activeTab);
+    };
   });
 }
 
@@ -2724,6 +2772,7 @@ async function renderExamRunner(container, examId) {
   const selfRatings = {};
   let aiGrades = {};
   let remainingSec = Number(exam.durationMinutes || 0) > 0 ? Number(exam.durationMinutes) * 60 : null;
+  let deadlineAt = remainingSec !== null ? Date.now() + remainingSec * 1000 : null;
   let submitted = false;
   let passageFontSize = 1.02;
 
@@ -2911,6 +2960,7 @@ async function renderExamRunner(container, examId) {
     let savedOk = true;
     try {
       await addDoc(collection(db, "examAttempts"), attemptPayload);
+      clearExamDraft(draftUid, exam.id);
     } catch (err) {
       savedOk = false;
       toast(`تعذر حفظ المحاولة في السجل: ${mapError(err)}`, "warning");
@@ -3096,6 +3146,8 @@ async function renderExamRunner(container, examId) {
       <div class="flex-between mb-4">
         <div class="flex-row flex-wrap">
           <a href="#/exams" class="btn btn-secondary btn-sm">✕ خروج</a>
+          <button type="button" class="btn btn-outline btn-sm" id="btn-save-exit" title="${remainingSec !== null ? "الوقت يستمر في العد أثناء غيابك" : "تكمل لاحقًا من نفس المكان"}">حفظ وإكمال لاحقًا</button>
+          ${resumedFromDraft ? `<button type="button" class="btn btn-outline btn-sm" id="btn-restart-exam">بدء من جديد</button>` : ""}
           <button type="button" class="btn btn-outline btn-sm" id="toggle-view-mode">
             ${viewMode === "all" ? esc(t("stepByStep")) : esc(t("viewAllQuestions"))}
           </button>
@@ -3146,6 +3198,18 @@ async function renderExamRunner(container, examId) {
               : `<button type="button" class="btn btn-primary" id="btn-submit">${ico("check", "ico-sm")} ${esc(t("submitExam"))}</button>`}
           </div>
         </div>`}`;
+
+    container.querySelector("#btn-save-exit")?.addEventListener("click", () => {
+      persistDraft();
+      toast(remainingSec !== null ? "تم حفظ تقدّمك. تنبيه: وقت الاختبار يستمر في العد حتى لو خرجت." : "تم حفظ تقدّمك — تقدر تكمّل لاحقًا من نفس المكان.", "success");
+      window.location.hash = "#/exams";
+    });
+    container.querySelector("#btn-restart-exam")?.addEventListener("click", () => {
+      if (!window.confirm("سيتم حذف إجاباتك المحفوظة وبدء الاختبار من الأول. متأكد؟")) return;
+      cleanupInteractive();
+      clearExamDraft(draftUid, exam.id);
+      renderExamRunner(container, exam.id);
+    });
 
     container.querySelector("#toggle-view-mode")?.addEventListener("click", () => {
       viewMode = viewMode === "single" ? "all" : "single";
@@ -3283,11 +3347,79 @@ async function renderExamRunner(container, examId) {
   };
   window.addEventListener("keydown", activeKeyHandler);
 
+  /* ---- Resume later: restore saved progress, then autosave ---- */
+  const draftUid = state.user.uid;
+  const examSig = examSignature(questions);
+  let resumedFromDraft = false;
+  let expiredWhileAway = false;
+
+  const sanitizeAnswer = (q, v) => {
+    if (q.type === "mcq") return Number.isInteger(v) && v >= 0 && v < (q.options || []).length ? v : null;
+    if (q.type === "tf") return typeof v === "boolean" ? v : null;
+    return typeof v === "string" ? v : null;
+  };
+
+  const savedDraft = readExamDraft(draftUid, exam.id);
+  if (savedDraft && savedDraft.sig === examSig && savedDraft.answers.length === questions.length) {
+    const restored = questions.map((q, i) => {
+      const v = savedDraft.answers[i];
+      if (q.type === "passage") {
+        const arr = Array.isArray(v) && v.length === q.subQuestions.length ? v : new Array(q.subQuestions.length).fill(null);
+        return arr.map((x, j) => sanitizeAnswer(q.subQuestions[j], x));
+      }
+      return sanitizeAnswer(q, v);
+    });
+    const draftHasAny = restored.some((v) => (Array.isArray(v) ? v.some((x) => isItemAnswered({ type: "essay" }, x === true || x === false || typeof x === "number" ? String(x) : x)) : isItemAnswered({ type: "essay" }, v === true || v === false || typeof v === "number" ? String(v) : v)));
+    const draftDeadline = Number(savedDraft.deadlineAt) || null;
+    const timeIsUp = remainingSec !== null && draftDeadline !== null && draftDeadline <= Date.now();
+
+    if (timeIsUp && !draftHasAny) {
+      clearExamDraft(draftUid, exam.id); // abandoned timed attempt with nothing answered: start fresh
+    } else {
+      restored.forEach((v, i) => { answers[i] = v; });
+      currentIdx = Math.max(0, Math.min(questions.length - 1, Number(savedDraft.currentIdx) || 0));
+      viewMode = savedDraft.viewMode === "all" ? "all" : "single";
+      if (remainingSec !== null && draftDeadline !== null) {
+        deadlineAt = draftDeadline;
+        remainingSec = Math.max(0, Math.round((deadlineAt - Date.now()) / 1000));
+      }
+      resumedFromDraft = true;
+      expiredWhileAway = timeIsUp;
+    }
+  }
+
+  const persistDraft = () => {
+    if (submitted) return;
+    const hasAny = getOverallProgress().done > 0;
+    if (!hasAny && deadlineAt === null) return; // untimed + nothing answered: nothing to save
+    writeExamDraft(draftUid, exam.id, { v: 1, sig: examSig, answers, currentIdx, viewMode, deadlineAt, savedAt: Date.now() });
+  };
+  const onVisibility = () => { if (document.visibilityState === "hidden") persistDraft(); };
+  const draftInterval = setInterval(persistDraft, 3000);
+  document.addEventListener("visibilitychange", onVisibility);
+  window.addEventListener("pagehide", persistDraft);
+  activeDraftCleanup = () => {
+    persistDraft(); // final save when leaving the page (no-op once submitted)
+    clearInterval(draftInterval);
+    document.removeEventListener("visibilitychange", onVisibility);
+    window.removeEventListener("pagehide", persistDraft);
+  };
+
   renderQuestion();
+  persistDraft();
+
+  if (resumedFromDraft) {
+    if (expiredWhileAway) {
+      toast("انتهى وقت الاختبار أثناء غيابك — جاري تسليم إجاباتك المحفوظة.", "warning");
+      finishExam();
+      return;
+    }
+    toast(remainingSec !== null ? "تم استرجاع تقدّمك السابق — الوقت كان محسوبًا أثناء غيابك." : "تم استرجاع تقدّمك السابق — كمّل من حيث توقفت.", "success");
+  }
 
   if (remainingSec !== null) {
     activeTimerInterval = setInterval(() => {
-      remainingSec--;
+      remainingSec = Math.round((deadlineAt - Date.now()) / 1000);
       const timerEl = document.getElementById("exam-timer");
       if (timerEl) {
         timerEl.innerHTML = `${ico("clock", "ico-sm")} ${formatTimer(Math.max(0, remainingSec))}`;
