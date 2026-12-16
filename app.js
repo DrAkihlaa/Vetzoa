@@ -42,12 +42,14 @@ import {
   evaluateExamAttempt,
   restoreAnswersFromMap,
   buildExamAttemptPayload,
+  canAiGradeEssay,
   DEFAULT_AI_CONFIG,
   buildEssayGradingPrompt,
   parseAiGradingResponse,
   parseSmartImport,
   SMART_IMPORT_EXAMPLES,
-  AI_PROMPT_TEMPLATE
+  AI_PROMPT_TEMPLATE,
+  AI_PROMPT_GENERATE_TEMPLATE
 } from "./exam-engine.js";
 
 /* =========================================================
@@ -1739,78 +1741,76 @@ async function loadAiConfig() {
   return { ...DEFAULT_AI_CONFIG };
 }
 
-async function callAiProvider(promptText, aiConfig, timeoutMs = 24000) {
-  const cfg = { ...DEFAULT_AI_CONFIG, ...(aiConfig || {}) };
-  const ctrl = new AbortController();
-  const timer = setTimeout(() => ctrl.abort(), timeoutMs);
+async function callSingleAiProvider(providerName, promptText, cfg, signal) {
+  if (providerName === "gemini_studio") {
+    if (!cfg.geminiKey) throw new Error("لم يتم إدخال مفتاح Google AI Studio (Gemini API Key)");
+    const primaryModel = cfg.model || "gemini-2.5-flash";
+    const staticCandidates = [...new Set([primaryModel, "gemini-2.5-flash", "gemini-3.5-flash", "gemini-flash-latest", "gemini-2.5-flash-lite"])];
 
-  try {
-    if (cfg.provider === "gemini_studio") {
-      if (!cfg.geminiKey) throw new Error("لم يتم إدخال مفتاح Google AI Studio (Gemini API Key)");
-      const primaryModel = cfg.model || "gemini-2.5-flash";
-      const staticCandidates = [...new Set([primaryModel, "gemini-2.5-flash", "gemini-2.5-flash-lite", "gemini-flash-latest"])];
-
-      const tryGeminiModel = async (modelName) => {
-        const cleanName = String(modelName).replace(/^models\//, "");
-        const res = await fetch(
-          `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(cleanName)}:generateContent?key=${encodeURIComponent(cfg.geminiKey)}`,
-          {
-            method: "POST",
-            signal: ctrl.signal,
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({
-              contents: [{ role: "user", parts: [{ text: promptText }] }],
-              generationConfig: { responseMimeType: "application/json", temperature: 0.2 }
-            })
-          }
-        );
-        if (res.ok) {
-          const data = await res.json();
-          const rawText = data?.candidates?.[0]?.content?.parts?.[0]?.text || "";
-          return { ok: true, rawText, modelUsed: cleanName };
+    const tryGeminiModel = async (modelName) => {
+      const cleanName = String(modelName).replace(/^models\//, "");
+      const res = await fetch(
+        `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(cleanName)}:generateContent?key=${encodeURIComponent(cfg.geminiKey)}`,
+        {
+          method: "POST",
+          signal,
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            contents: [{ role: "user", parts: [{ text: promptText }] }],
+            generationConfig: { responseMimeType: "application/json", temperature: 0.2 }
+          })
         }
-        const errTxt = await res.text().catch(() => "");
-        return { ok: false, status: res.status, msg: `${cleanName} (HTTP ${res.status}): ${errTxt.slice(0, 160)}` };
-      };
-
-      const errors = [];
-      for (const m of staticCandidates) {
-        const attempt = await tryGeminiModel(m);
-        if (attempt.ok) return { rawText: attempt.rawText, modelUsed: attempt.modelUsed };
-        errors.push(attempt);
-        if (attempt.status !== 404 && attempt.status !== 429) {
-          throw new Error(`Gemini API — ${attempt.msg}`);
-        }
+      );
+      if (res.ok) {
+        const data = await res.json();
+        const rawText = data?.candidates?.[0]?.content?.parts?.[0]?.text || "";
+        return { ok: true, rawText, modelUsed: cleanName };
       }
+      const errTxt = await res.text().catch(() => "");
+      return { ok: false, status: res.status, msg: `${cleanName} (HTTP ${res.status}): ${errTxt.slice(0, 160)}` };
+    };
 
-      // If static names 404'd, auto-discover available generateContent Gemini models for this API key
-      try {
-        const listRes = await fetch(`https://generativelanguage.googleapis.com/v1beta/models?key=${encodeURIComponent(cfg.geminiKey)}`, { signal: ctrl.signal });
-        if (listRes.ok) {
-          const listData = await listRes.json();
-          const available = (listData.models || [])
-            .filter((m) => Array.isArray(m.supportedGenerationMethods) && m.supportedGenerationMethods.includes("generateContent") && /gemini/i.test(m.name || ""))
-            .map((m) => String(m.name).replace(/^models\//, ""))
-            .filter((name) => !staticCandidates.includes(name) && !/embedding|imagen|veo|tts|audio/i.test(name))
-            .sort((a, b) => (/flash/i.test(b) ? 1 : 0) - (/flash/i.test(a) ? 1 : 0));
-          for (const m of available.slice(0, 3)) {
-            const attempt = await tryGeminiModel(m);
-            if (attempt.ok) return { rawText: attempt.rawText, modelUsed: attempt.modelUsed };
-            errors.push(attempt);
-          }
-        }
-      } catch {}
-
-      const quotaErr = errors.find((e) => e.status === 429);
-      throw new Error(`Gemini API — ${(quotaErr || errors[0])?.msg || "تعذر الوصول لأي نموذج متاح"}`);
+    const errors = [];
+    for (const m of staticCandidates) {
+      const attempt = await tryGeminiModel(m);
+      if (attempt.ok) return { rawText: attempt.rawText, modelUsed: attempt.modelUsed };
+      errors.push(attempt);
+      if (attempt.status !== 404 && attempt.status !== 429) {
+        throw new Error(`Gemini API — ${attempt.msg}`);
+      }
     }
 
-    if (cfg.provider === "groq") {
-      if (!cfg.groqKey) throw new Error("لم يتم إدخال مفتاح Groq API Key في إعدادات الذكاء الاصطناعي");
-      const modelName = cfg.groqModel || "llama-3.3-70b-versatile";
+    try {
+      const listRes = await fetch(`https://generativelanguage.googleapis.com/v1beta/models?key=${encodeURIComponent(cfg.geminiKey)}`, { signal });
+      if (listRes.ok) {
+        const listData = await listRes.json();
+        const available = (listData.models || [])
+          .filter((m) => Array.isArray(m.supportedGenerationMethods) && m.supportedGenerationMethods.includes("generateContent") && /gemini/i.test(m.name || ""))
+          .map((m) => String(m.name).replace(/^models\//, ""))
+          .filter((name) => !staticCandidates.includes(name) && !/embedding|imagen|veo|tts|audio/i.test(name))
+          .sort((a, b) => (/flash/i.test(b) ? 1 : 0) - (/flash/i.test(a) ? 1 : 0));
+        for (const m of available.slice(0, 3)) {
+          const attempt = await tryGeminiModel(m);
+          if (attempt.ok) return { rawText: attempt.rawText, modelUsed: attempt.modelUsed };
+          errors.push(attempt);
+        }
+      }
+    } catch {}
+
+    const quotaErr = errors.find((e) => e.status === 429);
+    throw new Error(`Gemini API — ${(quotaErr || errors[0])?.msg || "تعذر الوصول لأي نموذج متاح"}`);
+  }
+
+  if (providerName === "groq") {
+    if (!cfg.groqKey) throw new Error("لم يتم إدخال مفتاح Groq API Key في إعدادات الذكاء الاصطناعي");
+    const RETIRED_GROQ = ["llama-3.3-70b-versatile", "llama-3.1-8b-instant"];
+    const savedGroq = RETIRED_GROQ.includes(cfg.groqModel) ? "" : cfg.groqModel;
+    const groqCandidates = [...new Set([savedGroq || "openai/gpt-oss-120b", "openai/gpt-oss-120b", "openai/gpt-oss-20b"])];
+    let lastGroqErr = null;
+    for (const modelName of groqCandidates) {
       const res = await fetch("https://api.groq.com/openai/v1/chat/completions", {
         method: "POST",
-        signal: ctrl.signal,
+        signal,
         headers: {
           "Authorization": `Bearer ${cfg.groqKey}`,
           "Content-Type": "application/json"
@@ -1825,96 +1825,125 @@ async function callAiProvider(promptText, aiConfig, timeoutMs = 24000) {
           ]
         })
       });
-      if (!res.ok) {
-        const errTxt = await res.text().catch(() => "");
-        throw new Error(`Groq HTTP ${res.status}: ${errTxt.slice(0, 140)}`);
+      if (res.ok) {
+        const data = await res.json();
+        return { rawText: data?.choices?.[0]?.message?.content || "", modelUsed: `Groq/${modelName}` };
       }
-      const data = await res.json();
-      return { rawText: data?.choices?.[0]?.message?.content || "", modelUsed: modelName };
+      const errTxt = await res.text().catch(() => "");
+      lastGroqErr = new Error(`Groq HTTP ${res.status}: ${errTxt.slice(0, 140)}`);
+      if (res.status === 404 || res.status === 429) continue;
+      throw lastGroqErr;
     }
+    throw lastGroqErr || new Error("Groq failed");
+  }
 
-    if (cfg.provider === "openrouter") {
-      if (!cfg.openrouterKey) throw new Error("لم يتم إدخال مفتاح OpenRouter في إعدادات الذكاء الاصطناعي");
-      const modelName = cfg.openrouterModel || "meta-llama/llama-3.3-70b-instruct:free";
-      const res = await fetch("https://openrouter.ai/api/v1/chat/completions", {
-        method: "POST",
-        signal: ctrl.signal,
-        headers: {
-          "Authorization": `Bearer ${cfg.openrouterKey}`,
-          "Content-Type": "application/json",
-          "HTTP-Referer": window.location.origin,
-          "X-Title": "AKHILLA Platform"
-        },
-        body: JSON.stringify({
-          model: modelName,
-          temperature: 0.2,
-          messages: [
-            { role: "system", content: "You are a precise academic exam grader. Always respond with valid JSON only." },
-            { role: "user", content: promptText }
-          ]
-        })
-      });
-      if (!res.ok) {
-        const errTxt = await res.text().catch(() => "");
-        throw new Error(`OpenRouter HTTP ${res.status}: ${errTxt.slice(0, 120)}`);
-      }
-      const data = await res.json();
-      return { rawText: data?.choices?.[0]?.message?.content || "", modelUsed: modelName };
+  if (providerName === "openrouter") {
+    if (!cfg.openrouterKey) throw new Error("لم يتم إدخال مفتاح OpenRouter في إعدادات الذكاء الاصطناعي");
+    const modelName = cfg.openrouterModel || "meta-llama/llama-3.3-70b-instruct:free";
+    const res = await fetch("https://openrouter.ai/api/v1/chat/completions", {
+      method: "POST",
+      signal,
+      headers: {
+        "Authorization": `Bearer ${cfg.openrouterKey}`,
+        "Content-Type": "application/json",
+        "HTTP-Referer": window.location.origin,
+        "X-Title": "AKHILLA Platform"
+      },
+      body: JSON.stringify({
+        model: modelName,
+        temperature: 0.2,
+        messages: [
+          { role: "system", content: "You are a precise academic exam grader. Always respond with valid JSON only." },
+          { role: "user", content: promptText }
+        ]
+      })
+    });
+    if (!res.ok) {
+      const errTxt = await res.text().catch(() => "");
+      throw new Error(`OpenRouter HTTP ${res.status}: ${errTxt.slice(0, 120)}`);
     }
+    const data = await res.json();
+    return { rawText: data?.choices?.[0]?.message?.content || "", modelUsed: modelName };
+  }
 
-    if (cfg.provider === "custom") {
-      if (!cfg.customEndpoint) throw new Error("لم يتم تحديد رابط الـ Proxy في إعدادات الذكاء الاصطناعي");
-      const headers = { "Content-Type": "application/json" };
-      if (cfg.customKey) headers["Authorization"] = `Bearer ${cfg.customKey}`;
-      const res = await fetch(cfg.customEndpoint, {
-        method: "POST",
-        signal: ctrl.signal,
-        headers,
-        body: JSON.stringify({
-          model: cfg.customModel || "default",
-          temperature: 0.2,
-          messages: [
-            { role: "system", content: "You are a precise academic exam grader. Always respond with valid JSON only." },
-            { role: "user", content: promptText }
-          ]
-        })
-      });
-      if (!res.ok) throw new Error(`Custom AI HTTP ${res.status}`);
-      const data = await res.json();
-      const rawText = data?.choices?.[0]?.message?.content || data?.text || data?.output || "";
-      return { rawText, modelUsed: cfg.customModel || "Custom AI" };
-    }
+  if (providerName === "custom") {
+    if (!cfg.customEndpoint) throw new Error("لم يتم تحديد رابط الـ Proxy في إعدادات الذكاء الاصطناعي");
+    const headers = { "Content-Type": "application/json" };
+    if (cfg.customKey) headers["Authorization"] = `Bearer ${cfg.customKey}`;
+    const res = await fetch(cfg.customEndpoint, {
+      method: "POST",
+      signal,
+      headers,
+      body: JSON.stringify({
+        model: cfg.customModel || "default",
+        temperature: 0.2,
+        messages: [
+          { role: "system", content: "You are a precise academic exam grader. Always respond with valid JSON only." },
+          { role: "user", content: promptText }
+        ]
+      })
+    });
+    if (!res.ok) throw new Error(`Custom AI HTTP ${res.status}`);
+    const data = await res.json();
+    const rawText = data?.choices?.[0]?.message?.content || data?.text || data?.output || "";
+    return { rawText, modelUsed: cfg.customModel || "Custom AI" };
+  }
 
-    // Default: Firebase AI Logic (Gemini Developer API Free Tier — Spark plan compatible)
-    if (cfg.appCheckSiteKey && !window.__akhillaAppCheckInited) {
-      const { initializeAppCheck, ReCaptchaV3Provider } = await import("https://www.gstatic.com/firebasejs/13.5.0/firebase-app-check.js");
-      initializeAppCheck(app, {
-        provider: new ReCaptchaV3Provider(cfg.appCheckSiteKey),
-        isTokenAutoRefreshEnabled: true
+  // Firebase AI Logic (Gemini Developer API Free Tier)
+  if (cfg.appCheckSiteKey && !window.__akhillaAppCheckInited) {
+    const { initializeAppCheck, ReCaptchaV3Provider } = await import("https://www.gstatic.com/firebasejs/13.5.0/firebase-app-check.js");
+    initializeAppCheck(app, {
+      provider: new ReCaptchaV3Provider(cfg.appCheckSiteKey),
+      isTokenAutoRefreshEnabled: true
+    });
+    window.__akhillaAppCheckInited = true;
+  }
+  const { getAI, GoogleAIBackend, getGenerativeModel } = await import("https://www.gstatic.com/firebasejs/13.5.0/firebase-ai.js");
+  const aiInstance = getAI(app, { backend: new GoogleAIBackend() });
+  const primaryModel = cfg.model || "gemini-2.5-flash";
+  const candidates = [...new Set([primaryModel, "gemini-2.5-flash-lite", "gemini-flash-latest"])];
+  let lastErr = null;
+  for (const modelName of candidates) {
+    try {
+      const model = getGenerativeModel(aiInstance, {
+        model: modelName,
+        generationConfig: { responseMimeType: "application/json", temperature: 0.2 }
       });
-      window.__akhillaAppCheckInited = true;
+      const result = await model.generateContent(promptText);
+      return { rawText: result.response.text(), modelUsed: modelName };
+    } catch (err) {
+      lastErr = err;
+      const msg = String(err?.message || "").toLowerCase();
+      if (msg.includes("not found") || msg.includes("429") || msg.includes("quota")) continue;
+      throw err;
     }
-    const { getAI, GoogleAIBackend, getGenerativeModel } = await import("https://www.gstatic.com/firebasejs/13.5.0/firebase-ai.js");
-    const aiInstance = getAI(app, { backend: new GoogleAIBackend() });
-    const primaryModel = cfg.model || "gemini-2.5-flash";
-    const candidates = [...new Set([primaryModel, "gemini-2.5-flash-lite", "gemini-2.0-flash"])];
-    let lastErr = null;
-    for (const modelName of candidates) {
+  }
+  throw lastErr || new Error("Firebase AI failed");
+}
+
+async function callAiProvider(promptText, aiConfig, timeoutMs = 28000) {
+  const cfg = { ...DEFAULT_AI_CONFIG, ...(aiConfig || {}) };
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), timeoutMs);
+
+  // Build resilient fallback order: chosen provider first, then any other configured provider with a key
+  const chain = [cfg.provider];
+  if (cfg.groqKey && !chain.includes("groq")) chain.push("groq");
+  if (cfg.geminiKey && !chain.includes("gemini_studio")) chain.push("gemini_studio");
+  if (cfg.openrouterKey && !chain.includes("openrouter")) chain.push("openrouter");
+  if (cfg.customEndpoint && !chain.includes("custom")) chain.push("custom");
+
+  try {
+    let firstErr = null;
+    for (const prov of chain) {
       try {
-        const model = getGenerativeModel(aiInstance, {
-          model: modelName,
-          generationConfig: { responseMimeType: "application/json", temperature: 0.2 }
-        });
-        const result = await model.generateContent(promptText);
-        return { rawText: result.response.text(), modelUsed: modelName };
+        return await callSingleAiProvider(prov, promptText, cfg, ctrl.signal);
       } catch (err) {
-        lastErr = err;
-        const msg = String(err?.message || "").toLowerCase();
-        if (msg.includes("not found") || msg.includes("429") || msg.includes("quota")) continue;
-        throw err;
+        if (!firstErr) firstErr = err;
+        if (err?.name === "AbortError") throw err;
       }
     }
-    throw lastErr || new Error("Firebase AI failed");
+    throw firstErr || new Error("فشل الاتصال بجميع مزودي الذكاء الاصطناعي");
   } finally {
     clearTimeout(timer);
   }
@@ -1925,7 +1954,7 @@ async function gradeExamEssaysWithAi(questions, answers, aiConfig, { subjectName
   questions.forEach((q, qIdx) => {
     if (q.type === "essay") {
       const ansText = String(answers[qIdx] || "").trim();
-      if (ansText && q.gradingMode !== "self") {
+      if (ansText && canAiGradeEssay(q)) {
         itemsToGrade.push({
           key: String(qIdx),
           question: q.q,
@@ -1941,7 +1970,7 @@ async function gradeExamEssaysWithAi(questions, answers, aiConfig, { subjectName
       q.subQuestions.forEach((sq, sIdx) => {
         if (sq.type === "essay") {
           const ansText = String(subArr[sIdx] || "").trim();
-          if (ansText && sq.gradingMode !== "self") {
+          if (ansText && canAiGradeEssay(sq)) {
             itemsToGrade.push({
               key: `${qIdx}:${sIdx}`,
               question: sq.q,
@@ -1983,7 +2012,7 @@ function openAiSettingsModal() {
       panel.innerHTML = `
         <div class="alert alert-success text-xs mb-4">
           <div>
-            <strong>التوصية المجانية الأفضل:</strong> <strong>Firebase AI Logic (Gemini 2.5 Flash)</strong> يعمل مجانًا بدون بطاقة ائتمان وبدون وضع أي مفاتيح سرية في الكود — فقط تأكد من تفعيل <strong>AI Logic ← Gemini Developer API</strong> من لوحة Firebase Console لمشروع <code>akhilaa-2cdb4</code>.
+            <strong>الأكثر استقرارًا مجانًا:</strong> <strong>Groq (Llama 3.3 70B)</strong> يعطيك حتى <strong>14,400 طلب مجاني يوميًا</strong> بدون توقف سريع مثل Gemini المجاني. كما يمكنك إدخال مفتاح <strong>Groq</strong> ومفتاح <strong>Gemini</strong> معًا، وسيبدّل الموقع بينهما تلقائيًا إذا امتلأت حصة أحدهما!
           </div>
         </div>
 
@@ -2037,8 +2066,8 @@ function openAiSettingsModal() {
               <div class="form-group" style="margin-bottom:0;">
                 <label class="form-label">نموذج Groq المجاني</label>
                 <select id="ai-groq-model" class="form-control">
-                  <option value="llama-3.3-70b-versatile" ${cfg.groqModel === "llama-3.3-70b-versatile" ? "selected" : ""}>llama-3.3-70b-versatile (ممتاز للعربي والإنجليزي)</option>
-                  <option value="llama-3.1-8b-instant" ${cfg.groqModel === "llama-3.1-8b-instant" ? "selected" : ""}>llama-3.1-8b-instant (فائق السرعة)</option>
+                  <option value="openai/gpt-oss-120b" ${cfg.groqModel === "openai/gpt-oss-120b" ? "selected" : ""}>openai/gpt-oss-120b (الأقوى — موصى به)</option>
+                  <option value="openai/gpt-oss-20b" ${cfg.groqModel === "openai/gpt-oss-20b" ? "selected" : ""}>openai/gpt-oss-20b (أسرع)</option>
                 </select>
               </div>
               <div class="form-group" style="margin-bottom:0;">
@@ -2982,10 +3011,10 @@ async function renderExamRunner(container, examId) {
 
     const aiConfig = await loadAiConfig();
     const hasAiEssayCandidate = aiConfig.enabled !== false && questions.some((q, qIdx) => {
-      if (q.type === "essay") return String(answers[qIdx] || "").trim() && q.gradingMode !== "self";
+      if (q.type === "essay") return String(answers[qIdx] || "").trim() && canAiGradeEssay(q);
       if (q.type === "passage") {
         const subArr = Array.isArray(answers[qIdx]) ? answers[qIdx] : [];
-        return q.subQuestions.some((sq, sIdx) => sq.type === "essay" && String(subArr[sIdx] || "").trim() && sq.gradingMode !== "self");
+        return q.subQuestions.some((sq, sIdx) => sq.type === "essay" && String(subArr[sIdx] || "").trim() && canAiGradeEssay(sq));
       }
       return false;
     });
@@ -3004,8 +3033,9 @@ async function renderExamRunner(container, examId) {
           examTitle: pick(exam, "title")
         });
         aiGrades = aiRes.grades || {};
-      } catch {
-        toast("تعذر الاتصال بالذكاء الاصطناعي حاليًا — تم التحويل لنظام التقييم الاحتياطي.", "warning");
+      } catch (err) {
+        console.error("AI grading failed:", err);
+        toast(`تعذر التصحيح بالذكاء الاصطناعي (${String(err?.message || err).slice(0, 120)}) — تم التحويل للتقييم الذاتي.`, "warning");
       }
     }
 
@@ -4862,7 +4892,8 @@ async function renderAdminExams(container, selectedExamId = null) {
           <button type="button" class="btn btn-secondary btn-sm" id="smart-ex-text">مثال نصي شامل</button>
           <button type="button" class="btn btn-secondary btn-sm" id="smart-ex-json">مثال JSON</button>
           <button type="button" class="btn btn-secondary btn-sm" id="smart-ex-csv">مثال CSV</button>
-          <button type="button" class="btn btn-secondary btn-sm" id="smart-copy-prompt">${ico("copy", "ico-sm")} نسخ برومبت ChatGPT</button>
+          <button type="button" class="btn btn-secondary btn-sm" id="smart-copy-prompt">${ico("copy", "ico-sm")} برومبت تحويل أسئلة موجودة</button>
+          <button type="button" class="btn btn-secondary btn-sm" id="smart-copy-prompt-gen">${ico("copy", "ico-sm")} برومبت توليد أسئلة من مادة</button>
         </div>
 
         <textarea id="smart-raw-input" class="form-control mono text-xs" dir="auto" style="min-height:190px;" placeholder="الصق الأسئلة هنا (يدعم الترقيم، الخيارات A-D أو أ-د، مفتاح الإجابات بالأسفل، وقطع القراءة الإنجليزية)..."></textarea>
@@ -5114,15 +5145,19 @@ async function renderAdminExams(container, selectedExamId = null) {
         document.getElementById("smart-ex-json").onclick = () => { rawArea.value = SMART_IMPORT_EXAMPLES.json; runParse(); };
         document.getElementById("smart-ex-csv").onclick = () => { rawArea.value = SMART_IMPORT_EXAMPLES.csv; runParse(); };
 
-        document.getElementById("smart-copy-prompt").onclick = async () => {
-          try {
-            await navigator.clipboard.writeText(AI_PROMPT_TEMPLATE);
-            toast("تم نسخ البرومبت الجاهز — الصقه في ChatGPT أو Gemini مع ملف المذاكرة!", "success");
-          } catch {
-            rawArea.value = AI_PROMPT_TEMPLATE;
-            toast("تم عرض البرومبت في الصندوق لنسخه يدويًا.", "info");
-          }
+        const bindPromptCopy = (btnId, promptText, okMsg) => {
+          document.getElementById(btnId).onclick = async () => {
+            try {
+              await navigator.clipboard.writeText(promptText);
+              toast(okMsg, "success");
+            } catch {
+              rawArea.value = promptText;
+              toast("تم عرض البرومبت في الصندوق لنسخه يدويًا.", "info");
+            }
+          };
         };
+        bindPromptCopy("smart-copy-prompt", AI_PROMPT_TEMPLATE, "تم نسخ برومبت التحويل — الصقه في ChatGPT/Gemini ثم الصق أسئلتك تحت سطر المصدر.");
+        bindPromptCopy("smart-copy-prompt-gen", AI_PROMPT_GENERATE_TEMPLATE, "تم نسخ برومبت التوليد — اكتب العدد المطلوب والصق المادة العلمية تحت السطر الأخير.");
 
         const fileInput = document.getElementById("smart-file-input");
         document.getElementById("smart-upload-btn").onclick = () => fileInput.click();
