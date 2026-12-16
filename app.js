@@ -2959,8 +2959,13 @@ async function renderExamRunner(container, examId) {
 
     let savedOk = true;
     try {
-      await addDoc(collection(db, "examAttempts"), attemptPayload);
+      const attemptRef = await addDoc(collection(db, "examAttempts"), attemptPayload);
       clearExamDraft(draftUid, exam.id);
+      // نغيّر الرابط إلى صفحة مراجعة المحاولة (بدون إعادة رسم): أي تحديث للصفحة يعرض النموذج المتصحح،
+      // وزر "إعادة الاختبار" يشتغل لأن رابطه أصبح مختلفًا عن الرابط الحالي.
+      if (container.isConnected) {
+        window.history.replaceState(null, "", `#/exams/review/${encodeURIComponent(attemptRef.id)}`);
+      }
     } catch (err) {
       savedOk = false;
       toast(`تعذر حفظ المحاولة في السجل: ${mapError(err)}`, "warning");
@@ -5460,12 +5465,20 @@ onAuthStateChanged(auth, (user) => {
     return;
   }
   state.user = user;
+  let lastAccessKey = null;
   unsubProfile = onSnapshot(doc(db, "users", user.uid), (snap) => {
     state.profile = snap.exists() ? { id: snap.id, ...snap.data() } : null;
     if (state.profile?.preferences?.theme) applyTheme(state.profile.preferences.theme);
     if (state.profile?.preferences?.lang) applyLang(state.profile.preferences.lang);
     state.authReady = true;
     maybeHideSplash();
+    // تحديث نقاط XP أو التفضيلات لا يجب أن يعيد رسم صفحة الامتحان (كان يبدأه من الأول ويخفي التصحيح).
+    const accessKey = JSON.stringify([state.profile?.accountStatus, state.profile?.role, state.profile?.permissions]);
+    const accessChanged = accessKey !== lastAccessKey;
+    lastAccessKey = accessKey;
+    const hash = window.location.hash;
+    const onExamPage = hash.startsWith("#/exams/") && hash !== "#/exams/history";
+    if (onExamPage && !accessChanged) return;
     if (!registrationInProgress) renderRoute();
   }, () => {
     state.authReady = true; state.profile = null;
