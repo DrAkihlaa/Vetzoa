@@ -1,4 +1,4 @@
-const CACHE_NAME = "akhilla-pwa-v14";
+const CACHE_NAME = "akhilla-pwa-v19";
 const STATIC_ASSETS = [
   "./",
   "./index.html",

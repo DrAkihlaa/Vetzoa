@@ -779,21 +779,240 @@ async function awardXp(points, activityTitle = null) {
   };
   if (activityTitle) updates["stats.lastLectureTitle"] = activityTitle;
 
+  const prevLevel = Number(state.profile.stats?.level || 1);
+  const streakUp = computeStreakUpdate(state.profile.stats);
+  if (streakUp) {
+    updates["stats.streak"] = streakUp.streak;
+    updates["stats.streakLastDay"] = streakUp.streakLastDay;
+    updates["stats.bestStreak"] = streakUp.bestStreak;
+    updates["stats.activeDays"] = streakUp.activeDays;
+  }
+
   state.profile = {
     ...state.profile,
     stats: {
       ...(state.profile.stats || {}),
       xp: nextXp,
       level: nextLevel,
+      ...(streakUp || {}),
       ...(activityTitle ? { lastLectureTitle: activityTitle } : {})
     }
   };
   await updateDoc(doc(db, "users", state.user.uid), updates).catch(() => null);
+
+  if (points > 0) xpPop(points);
+  if (streakUp && streakUp.streak > 1) toast(`🔥 ستريك ${streakUp.streak} أيام متواصلة — كمّل!`, "success");
+  if (nextLevel > prevLevel) setTimeout(() => showLevelUp(nextLevel), 700);
 }
 
 /* =========================================================
    6. Shared UI Helpers
    ========================================================= */
+/* ---- Mascot "أخيل": original vet-dog with a graduation cap ---- */
+function mascot(mood = "happy", size = 110, extraClass = "") {
+  const eyes = mood === "cheer"
+    ? `<path d="M38 64q7-9 14 0M68 64q7-9 14 0" stroke="#2b2b2b" stroke-width="4" fill="none" stroke-linecap="round"/>`
+    : `<ellipse cx="45" cy="63" rx="5.2" ry="6.8" fill="#2b2b2b"/><ellipse cx="75" cy="63" rx="5.2" ry="6.8" fill="#2b2b2b"/><circle cx="46.8" cy="60.6" r="1.9" fill="#fff"/><circle cx="76.8" cy="60.6" r="1.9" fill="#fff"/>`;
+  const brows = mood === "think"
+    ? `<path d="M37 51q8-6 16-2M67 48q8-3 16 2" stroke="#6b4a33" stroke-width="3" fill="none" stroke-linecap="round"/>`
+    : mood === "sad"
+      ? `<path d="M38 53l14-5M68 48l14 5" stroke="#6b4a33" stroke-width="3" fill="none" stroke-linecap="round"/>`
+      : "";
+  const mouth = mood === "cheer"
+    ? `<path d="M50 83q10 18 20 0z" fill="#7a2e3a"/><ellipse cx="60" cy="89.5" rx="5.5" ry="3.4" fill="#ff7a8a"/>`
+    : mood === "sad"
+      ? `<path d="M51 90q9-8 18 0" stroke="#3b2a22" stroke-width="3.4" fill="none" stroke-linecap="round"/><path d="M82 70q3.5 5 0 8.5q-3.5-3.5 0-8.5z" fill="#7fd3ff"/>`
+      : `<path d="M51 84q9 9 18 0" stroke="#3b2a22" stroke-width="3.4" fill="none" stroke-linecap="round"/>`;
+  return `<svg class="mascot ${esc(extraClass)}" viewBox="0 0 120 120" width="${size}" height="${size}" aria-hidden="true">
+    <path d="M26 40C8 42 4 80 22 88c12 3 18-22 14-42z" fill="#8a5a3c"/>
+    <path d="M94 40c18 2 22 40 4 48-12 3-18-22-14-42z" fill="#8a5a3c"/>
+    <ellipse cx="60" cy="70" rx="38" ry="35" fill="#fff1d6" stroke="#e6cfa3" stroke-width="3"/>
+    <ellipse cx="60" cy="84" rx="19" ry="14" fill="#fff"/>
+    ${eyes}${brows}
+    <ellipse cx="60" cy="76" rx="7.5" ry="5.2" fill="#3b2a22"/>
+    <circle cx="58" cy="74.5" r="1.6" fill="#fff" opacity=".7"/>
+    ${mouth}
+    <circle cx="33" cy="76" r="5.5" fill="#ffb3b3" opacity=".65"/><circle cx="87" cy="76" r="5.5" fill="#ffb3b3" opacity=".65"/>
+    <path d="M28 38L60 22l32 16-32 17z" fill="#0a8a70"/>
+    <path d="M42 46v11c11 7 25 7 36 0V46L60 54z" fill="#10b595"/>
+    <path d="M92 38v15" stroke="#ffc800" stroke-width="3.2" stroke-linecap="round"/><circle cx="92" cy="56" r="4" fill="#ffc800"/>
+  </svg>`;
+}
+
+/* ---- Daily streak engine ---- */
+function dayKey(d = new Date()) {
+  const m = String(d.getMonth() + 1).padStart(2, "0");
+  const dd = String(d.getDate()).padStart(2, "0");
+  return `${d.getFullYear()}-${m}-${dd}`;
+}
+function yesterdayKey() {
+  const y = new Date();
+  y.setDate(y.getDate() - 1);
+  return dayKey(y);
+}
+// Returns the new streak fields if today is a new active day, otherwise null.
+function computeStreakUpdate(stats = {}) {
+  const today = dayKey();
+  const last = stats?.streakLastDay || null;
+  if (last === today) return null;
+  const next = last === yesterdayKey() ? Number(stats?.streak || 0) + 1 : 1;
+  const activeDays = [...(Array.isArray(stats?.activeDays) ? stats.activeDays : []), today].slice(-30);
+  return {
+    streak: next,
+    streakLastDay: today,
+    bestStreak: Math.max(next, Number(stats?.bestStreak || 0)),
+    activeDays
+  };
+}
+// Streak that is still alive (active today or yesterday), else 0.
+function activeStreak(stats = {}) {
+  const last = stats?.streakLastDay;
+  if (!last) return 0;
+  return last === dayKey() || last === yesterdayKey() ? Number(stats?.streak || 0) : 0;
+}
+function streakPillHtml(stats) {
+  const s = activeStreak(stats);
+  return `<a href="#/dashboard" class="streak-pill ${s > 0 ? "" : "cold"}" title="الستريك — أيام المذاكرة المتواصلة"><span class="fl">🔥</span>${s}</a>`;
+}
+function weekStripHtml(stats) {
+  const active = new Set(Array.isArray(stats?.activeDays) ? stats.activeDays : []);
+  if (stats?.streakLastDay) active.add(stats.streakLastDay);
+  const fmt = new Intl.DateTimeFormat(state.lang === "ar" ? "ar-EG" : "en-US", { weekday: "narrow" });
+  const todayKey = dayKey();
+  const cells = [];
+  for (let i = 6; i >= 0; i--) {
+    const d = new Date();
+    d.setDate(d.getDate() - i);
+    const k = dayKey(d);
+    const on = active.has(k);
+    cells.push(`<div class="week-day ${on ? "on" : ""} ${k === todayKey ? "today" : ""}"><span class="week-dot">${on ? "🔥" : ""}</span><span>${esc(fmt.format(d))}</span></div>`);
+  }
+  return cells.join("");
+}
+
+/* ---- Celebrations: confetti, floating XP, level-up ---- */
+function launchConfetti(count = 140, duration = 2600) {
+  if (window.matchMedia?.("(prefers-reduced-motion: reduce)").matches) return;
+  const dpr = Math.min(window.devicePixelRatio || 1, 2);
+  const W = window.innerWidth;
+  const H = window.innerHeight;
+  const canvas = document.createElement("canvas");
+  canvas.className = "confetti-canvas";
+  canvas.width = W * dpr;
+  canvas.height = H * dpr;
+  document.body.appendChild(canvas);
+  const ctx = canvas.getContext("2d");
+  ctx.scale(dpr, dpr);
+  const colors = ["#10b595", "#ffc800", "#1cb0f6", "#ce82ff", "#ff9600", "#ff4b4b", "#58cc02"];
+  const parts = Array.from({ length: count }, () => ({
+    x: W / 2 + (Math.random() - 0.5) * W * 0.3,
+    y: H * 0.38,
+    vx: (Math.random() - 0.5) * 16,
+    vy: -Math.random() * 14 - 4,
+    w: 6 + Math.random() * 7,
+    h: 8 + Math.random() * 9,
+    rot: Math.random() * Math.PI,
+    vr: (Math.random() - 0.5) * 0.4,
+    color: colors[Math.floor(Math.random() * colors.length)]
+  }));
+  const start = performance.now();
+  const frame = (now) => {
+    const elapsed = now - start;
+    ctx.clearRect(0, 0, W, H);
+    const fade = Math.max(0, 1 - Math.max(0, elapsed - duration * 0.6) / (duration * 0.4));
+    parts.forEach((p) => {
+      p.vy += 0.38;
+      p.vx *= 0.992;
+      p.x += p.vx;
+      p.y += p.vy;
+      p.rot += p.vr;
+      ctx.save();
+      ctx.translate(p.x, p.y);
+      ctx.rotate(p.rot);
+      ctx.globalAlpha = fade;
+      ctx.fillStyle = p.color;
+      ctx.fillRect(-p.w / 2, -p.h / 2, p.w, p.h);
+      ctx.restore();
+    });
+    if (elapsed < duration) requestAnimationFrame(frame);
+    else canvas.remove();
+  };
+  requestAnimationFrame(frame);
+}
+
+function xpPop(points) {
+  if (!points) return;
+  const el = document.createElement("div");
+  el.className = "xp-pop";
+  el.textContent = `⚡ ${points > 0 ? "+" : ""}${points} XP`;
+  document.body.appendChild(el);
+  setTimeout(() => el.remove(), 1800);
+}
+
+function showLevelUp(level) {
+  launchConfetti(170, 3000);
+  openModal({
+    title: "🎉 مستوى جديد!",
+    panelClass: "levelup-panel",
+    bodyHtml: `
+      <div class="levelup">
+        <div class="mascot-bob">${mascot("cheer", 128)}</div>
+        <div class="levelup-badge">${Number(level)}</div>
+        <h2>مبروك يا دكتور! وصلت للمستوى ${Number(level)}</h2>
+        <p class="text-sm text-muted">كمّل مذاكرة وجمّع XP أكتر عشان تطلع على لائحة الشرف.</p>
+        <button type="button" class="btn btn-primary btn-block mt-4" id="levelup-ok">كمّل يا بطل</button>
+      </div>`,
+    onMount: (close) => { document.getElementById("levelup-ok").onclick = close; }
+  });
+}
+
+/* ---- Achievements (computed from existing stats, no extra storage) ---- */
+function buildAchievements(p, examCount) {
+  const s = p?.stats || {};
+  const lec = Number(s.completedLectures || 0);
+  const streak = Math.max(Number(s.bestStreak || 0), activeStreak(s));
+  const xp = Number(s.xp || 0);
+  const lvl = Number(s.level || 1);
+  return [
+    { emoji: "📖", title: "أول خطوة", desc: "أكمل محاضرة واحدة", value: lec, goal: 1 },
+    { emoji: "🎓", title: "طالب مجتهد", desc: "أكمل 10 محاضرات", value: lec, goal: 10 },
+    { emoji: "🧠", title: "عقل موسوعي", desc: "أكمل 30 محاضرة", value: lec, goal: 30 },
+    { emoji: "🔥", title: "ولّعها", desc: "3 أيام مذاكرة متواصلة", value: streak, goal: 3 },
+    { emoji: "🏅", title: "أسبوع حديدي", desc: "7 أيام مذاكرة متواصلة", value: streak, goal: 7 },
+    { emoji: "📝", title: "مختبِر جريء", desc: "حل أول اختبار", value: examCount, goal: 1 },
+    { emoji: "🏆", title: "بطل الاختبارات", desc: "حل 10 اختبارات", value: examCount, goal: 10 },
+    { emoji: "⚡", title: "شحنة طاقة", desc: "اجمع 500 XP", value: xp, goal: 500 },
+    { emoji: "👑", title: "ملك المستويات", desc: "الوصول للمستوى 5", value: lvl, goal: 5 }
+  ];
+}
+function achievementsHtml(p, examCount) {
+  const list = buildAchievements(p, examCount);
+  const unlocked = list.filter((a) => a.value >= a.goal).length;
+  return `
+    <div class="card mt-4">
+      <div class="card-header">
+        <h2 class="card-title">${ico("award")} الأوسمة والإنجازات</h2>
+        <span class="badge badge-gold">${unlocked} / ${list.length}</span>
+      </div>
+      <div class="ach-grid">
+        ${list.map((a) => {
+          const done = a.value >= a.goal;
+          const pct = Math.min(100, Math.round((a.value / a.goal) * 100));
+          return `
+            <div class="ach-card ${done ? "unlocked" : ""}">
+              <div class="ach-emoji">${a.emoji}</div>
+              <div class="ach-info">
+                <div class="ach-title">${esc(a.title)}</div>
+                <div class="ach-desc">${esc(a.desc)}</div>
+                <div class="progress-track"><div class="progress-fill" style="width:${pct}%"></div></div>
+                <div class="text-xs text-muted mt-1" style="text-align:end;">${Math.min(a.value, a.goal)} / ${a.goal}</div>
+              </div>
+            </div>`;
+        }).join("")}
+      </div>
+    </div>`;
+}
+
 const statusBadge = (s) => {
   const cls = s === "approved" ? "badge-success" : s === "pending" ? "badge-warning" : "badge-danger";
   return `<span class="badge ${cls}">${esc(t("statuses")[s] || s)}</span>`;
@@ -852,6 +1071,7 @@ function splitAuthLayout(title, subtitle, bodyHtml) {
         </div>
 
         <div class="stack" style="gap:1.25rem;max-width:500px;">
+          <div class="showcase-mascot mascot-bob">${mascot("cheer", 132)}</div>
           <span class="showcase-pill">${ico("sparkles", "ico-sm")} ${esc(t("faculty"))}</span>
           <h2>منصتك الذكية للمذاكرة، المحاضرات، والاختبارات التفاعلية.</h2>
           <p>كل محاضرات دفعتك، الفيديوهات، التفريغات، وبنوك الأسئلة العملية والنظرية في مكان واحد مصمم لسرعة إنجازك.</p>
@@ -1141,12 +1361,13 @@ function renderAppShell(root, path, viewFn) {
             <span class="text-xs fw-bold text-muted">${esc(t("faculty"))}</span>
           </div>
           <div class="topbar-right">
+            ${streakPillHtml(p.stats)}
             <a href="#/leaderboard" class="xp-pill-live" title="لائحة الشرف">${ico("zap", "ico-sm")} Lv.${lvl} • ${xp} XP</a>
             ${themeLangHtml()}
             <a href="#/profile" title="${esc(t("profile"))}" style="display:inline-flex;">${renderAvatar(p, 34, "0.82rem")}</a>
           </div>
         </header>
-        <main class="page-content animate-in" id="page-content"><div class="loading-screen"><div class="spinner"></div></div></main>
+        <main class="page-content animate-in" id="page-content"><div class="loading-screen"><div class="mascot-bob">${mascot("happy", 92)}</div><div class="loading-dots"><span></span><span></span><span></span></div></div></main>
       </div>
 
       <nav class="mobile-dock" aria-label="Quick Navigation">
@@ -1214,8 +1435,19 @@ async function renderStudentDash(container) {
   const xpInLevel = xp % 200;
   const lvlPct = Math.round((xpInLevel / 200) * 100);
 
+  const streakNow = activeStreak(p.stats);
+  const doneToday = p.stats?.streakLastDay === dayKey();
+  const nextLec = sortByOrder(lectures).find((l) => !completedIds.includes(l.id));
+  const sayMsg = streakNow === 0
+    ? "ابدأ مذاكرة النهارده وولّع الستريك! 🔥"
+    : doneToday
+      ? `برافو يا دكتور! خلصت هدف النهارده — ${streakNow} ${streakNow === 1 ? "يوم" : "أيام"} متواصلة 💪`
+      : `ستريك ${streakNow} ${streakNow === 1 ? "يوم" : "أيام"} في خطر! ذاكر محاضرة النهارده وحافظ عليه.`;
+  const sayMood = streakNow > 0 && !doneToday ? "think" : doneToday ? "cheer" : "happy";
+
   container.innerHTML = `
     <section class="hero-banner">
+      <div class="hero-orb"></div>
       <div class="flex-row" style="flex:1;min-width:260px;align-items:flex-start;">
         <a href="#/profile" title="تغيير الصورة الشخصية">${renderAvatar(p, 64, "1.35rem")}</a>
         <div>
@@ -1252,7 +1484,27 @@ async function renderStudentDash(container) {
       </div>
     </section>
 
-    <section class="grid grid-cols-3 mb-6">
+    <section class="card streak-card">
+      <div class="streak-left">
+        <div class="streak-main">
+          <div class="streak-flame ${streakNow > 0 ? "" : "cold"}">🔥</div>
+          <div>
+            <div class="streak-num">${streakNow}</div>
+            <div class="streak-label">${streakNow === 1 ? "يوم متواصل" : "أيام متواصلة"}${Number(p.stats?.bestStreak || 0) > 0 ? ` • أفضل ستريك ${Number(p.stats.bestStreak)}` : ""}</div>
+          </div>
+        </div>
+        <div class="week-strip">${weekStripHtml(p.stats)}</div>
+      </div>
+      <div class="streak-right">
+        <div class="mascot-say">
+          <div class="mascot-bob">${mascot(sayMood, 92)}</div>
+          <div class="speech">${esc(sayMsg)}</div>
+        </div>
+        ${nextLec ? `<a href="#/courses/${encodeURIComponent(nextLec.subjectId)}" class="btn btn-primary btn-block">${ico("play", "ico-sm")} كمّل من حيث وقفت: ${esc(pick(nextLec, "title"))}</a>` : `<a href="#/courses" class="btn btn-primary btn-block">${ico("book", "ico-sm")} ${esc(t("coursesFull"))}</a>`}
+      </div>
+    </section>
+
+    <section class="bento">
       <div class="card stat-card">
         <div>
           <span class="text-xs text-muted fw-bold">${esc(t("courses"))}</span>
@@ -1607,6 +1859,9 @@ async function toggleLectureComplete(lecture) {
   const nextLevel = Math.floor(nextXp / 200) + 1;
   const lecTitle = pick(lecture, "title");
 
+  const prevLevel = Number(state.profile.stats?.level || 1);
+  const streakUp = exists ? null : computeStreakUpdate(state.profile.stats);
+
   state.profile = {
     ...state.profile,
     completedLectureIds: nextIds,
@@ -1615,11 +1870,12 @@ async function toggleLectureComplete(lecture) {
       completedLectures: nextIds.length,
       xp: nextXp,
       level: nextLevel,
-      lastLectureTitle: lecTitle
+      lastLectureTitle: lecTitle,
+      ...(streakUp || {})
     }
   };
 
-  await updateDoc(doc(db, "users", state.user.uid), {
+  const lectureUpdates = {
     completedLectureIds: nextIds,
     "stats.completedLectures": nextIds.length,
     "stats.xp": nextXp,
@@ -1627,8 +1883,22 @@ async function toggleLectureComplete(lecture) {
     "stats.lastActivityAt": serverTimestamp(),
     "stats.lastLectureTitle": lecTitle,
     updatedAt: serverTimestamp()
-  });
+  };
+  if (streakUp) {
+    lectureUpdates["stats.streak"] = streakUp.streak;
+    lectureUpdates["stats.streakLastDay"] = streakUp.streakLastDay;
+    lectureUpdates["stats.bestStreak"] = streakUp.bestStreak;
+    lectureUpdates["stats.activeDays"] = streakUp.activeDays;
+  }
+  await updateDoc(doc(db, "users", state.user.uid), lectureUpdates);
+
   toast(exists ? t("lectureUnmarkedToast") : t("lectureCompletedToast"), exists ? "info" : "success");
+  if (!exists) {
+    xpPop(50);
+    launchConfetti(70, 1900);
+    if (streakUp && streakUp.streak > 1) setTimeout(() => toast(`🔥 ستريك ${streakUp.streak} أيام متواصلة — كمّل!`, "success"), 500);
+    if (nextLevel > prevLevel) setTimeout(() => showLevelUp(nextLevel), 900);
+  }
 }
 
 async function renderSubjectDetail(container, subjectId) {
@@ -1650,6 +1920,32 @@ async function renderSubjectDetail(container, subjectId) {
   const doneCount = lectures.filter((l) => completedIds.includes(l.id)).length;
   const pct = lectures.length > 0 ? Math.round((doneCount / lectures.length) * 100) : 0;
 
+  const PATH_OFFSETS = [0, 44, 74, 44, 0, -44, -74, -44];
+  const firstTodoIdx = lectures.findIndex((l) => !completedIds.includes(l.id));
+  const pathHtml = lectures.length === 0 ? "" : `
+    <section class="path-map">
+      <div class="path-map-head">
+        <span class="badge badge-indigo">${ico("layers", "ico-sm")} مسار المادة</span>
+        <span class="text-xs text-muted fw-bold">${doneCount} / ${lectures.length}</span>
+      </div>
+      ${lectures.map((lec, i) => {
+        const isDone = completedIds.includes(lec.id);
+        const isCurrent = i === firstTodoIdx;
+        const cls = isDone ? "done" : isCurrent ? "current" : "todo";
+        return `
+          <button type="button" class="path-node ${cls}" style="--x:${PATH_OFFSETS[i % PATH_OFFSETS.length]}px" data-path-lec="${esc(lec.id)}">
+            ${isCurrent ? `<span class="path-start">ابدأ</span>` : ""}
+            <span class="path-btn">${isDone ? ico("check", "ico-lg") : Number(lec.order || i + 1)}</span>
+            <span class="path-label">${esc(pick(lec, "title"))}</span>
+          </button>`;
+      }).join("")}
+      ${exams.length > 0 ? `
+        <a href="#/exams" class="path-node path-final" style="--x:${PATH_OFFSETS[lectures.length % PATH_OFFSETS.length]}px">
+          <span class="path-btn">🏆</span>
+          <span class="path-label">اختبارات المادة (${exams.length})</span>
+        </a>` : ""}
+    </section>`;
+
   container.innerHTML = `
     <div class="flex-between mb-4">
       <a href="#/courses" class="btn btn-secondary btn-sm">← ${esc(t("backToCourses"))}</a>
@@ -1668,6 +1964,8 @@ async function renderSubjectDetail(container, subjectId) {
       ${progressRing(pct, 76, 7)}
     </section>
 
+    ${pathHtml}
+
     <div class="page-header"><h2 class="card-title">${ico("layers")} ${esc(t("lectures"))} (${lectures.length})</h2></div>
 
     ${lectures.length === 0 ? `<div class="empty-state">${esc(t("noLectures"))}</div>` : `
@@ -1677,7 +1975,7 @@ async function renderSubjectDetail(container, subjectId) {
           const resources = getLectureResources(lec);
           const summary = pick(lec, "summary");
           return `
-            <div class="card" style="${isDone ? "border-color:var(--border-strong);" : ""}">
+            <div class="card" id="lec-card-${esc(lec.id)}" style="${isDone ? "border-color:var(--border-strong);" : ""}">
               <div class="flex-between mb-3">
                 <div class="flex-row" style="align-items:flex-start;">
                   <div class="stat-icon">${Number(lec.order || idx + 1)}</div>
@@ -1718,6 +2016,17 @@ async function renderSubjectDetail(container, subjectId) {
             </div>`;
         }).join("")}
       </div>`}`;
+
+  container.querySelectorAll("[data-path-lec]").forEach((btn) => {
+    btn.onclick = () => {
+      const card = document.getElementById(`lec-card-${btn.dataset.pathLec}`);
+      if (!card) return;
+      card.scrollIntoView({ behavior: "smooth", block: "center" });
+      card.classList.remove("flash-highlight");
+      void card.offsetWidth;
+      card.classList.add("flash-highlight");
+    };
+  });
 
   container.querySelectorAll("[data-play-lec]").forEach((btn) => {
     btn.onclick = () => {
@@ -2405,6 +2714,7 @@ function renderGradedExamView(container, {
   earnedXp = 0,
   createdAt = null,
   savedOk = true,
+  celebrate = false,
   legacyNoAnswers = false,
   legacyNote = "",
   backHref = "#/exams",
@@ -2412,6 +2722,8 @@ function renderGradedExamView(container, {
 }, filterMode = "all") {
   const { blocks, earnedPoints, totalPoints, percentage, correctCount, partialCount, wrongCount, unansweredCount } = evalRes;
   const totalItems = blocks.reduce((acc, blk) => acc + (blk.type === "passage" ? blk.subResults.length : 1), 0);
+  const passed = percentage >= 60;
+  const resultMascot = legacyNoAnswers ? "think" : percentage >= 85 ? "cheer" : passed ? "happy" : "sad";
 
   const matchesFilter = (status) => {
     if (legacyNoAnswers) return true;
@@ -2458,7 +2770,8 @@ function renderGradedExamView(container, {
     </div>
 
     <section class="hero-banner">
-      <div>
+      <div class="hero-mascot ${passed ? "mascot-bob" : ""}">${mascot(resultMascot, 112)}</div>
+      <div style="flex:1;min-width:230px;">
         <div class="flex-row flex-wrap mb-2">
           <span class="badge ${percentage >= 60 ? "badge-success" : "badge-warning"}">${percentage >= 60 ? "ممتاز — ناجح" : "يحتاج مراجعة"}</span>
           ${savedOk ? `<span class="badge badge-info">${ico("check", "ico-sm")} ${esc(t("savedToHistory"))}</span>` : ""}
@@ -2497,6 +2810,7 @@ function renderGradedExamView(container, {
 
     <div class="stack">${reviewHtml || `<div class="empty-state">لا توجد أسئلة مطابقة لهذا الفلتر.</div>`}</div>`;
 
+  if (celebrate && passed && !legacyNoAnswers) launchConfetti(percentage >= 85 ? 200 : 130, 2800);
   container.querySelector("#print-graded-btn")?.addEventListener("click", () => window.print());
   container.querySelectorAll("[data-rev-filter]").forEach((b) => {
     b.onclick = () => renderGradedExamView(container, {
@@ -2980,6 +3294,7 @@ async function renderExamRunner(container, examId) {
       evalRes: finalEval,
       earnedXp,
       savedOk,
+      celebrate: true,
       backHref: "#/exams",
       backLabel: t("backToExams")
     }, "all");
@@ -3194,7 +3509,7 @@ async function renderExamRunner(container, examId) {
           <button type="button" class="btn btn-primary btn-block" id="btn-submit">${ico("check", "ico-sm")} ${esc(t("submitExam"))}</button>
         </div>`
       : `
-        <div class="flex-between mt-4">
+        <div class="flex-between mt-4 exam-footer">
           <button type="button" class="btn btn-secondary" id="btn-prev" ${currentIdx === 0 ? "disabled" : ""}>→ ${esc(t("prevQ"))}</button>
           <span class="text-xs text-muted">${esc(shortcutHint)}</span>
           <div class="flex-row">
@@ -3501,6 +3816,8 @@ async function renderProfile(container) {
           </div>`}
       </div>
     </div>`;
+
+  container.insertAdjacentHTML("beforeend", achievementsHtml(p, attemptsSnap.docs.length));
 
   const fileInput = container.querySelector("#avatar-file-input");
   container.querySelector("#pick-avatar-btn")?.addEventListener("click", () => fileInput?.click());
@@ -5455,6 +5772,10 @@ applyLang(state.lang);
 initSplashScreen();
 initPwaInstallGate();
 window.addEventListener("hashchange", renderRoute);
+// لمسة هابتك خفيفة على الأزرار وخيارات الاختبار (على الأجهزة اللي بتدعمها)
+document.addEventListener("click", (e) => {
+  if (e.target.closest?.(".quiz-option, .btn-primary, .path-node")) navigator.vibrate?.(8);
+}, { passive: true });
 
 onAuthStateChanged(auth, (user) => {
   if (unsubProfile) { unsubProfile(); unsubProfile = null; }
