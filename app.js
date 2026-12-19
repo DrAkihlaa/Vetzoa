@@ -28,6 +28,9 @@ import {
   onSnapshot,
   query,
   where,
+  orderBy,
+  limit,
+  writeBatch,
   serverTimestamp
 } from "https://www.gstatic.com/firebasejs/13.5.0/firebase-firestore.js";
 import {
@@ -224,7 +227,9 @@ const ICONS = {
   arrowUp: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><polyline points="18 15 12 9 6 15"/></svg>`,
   arrowDown: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><polyline points="6 9 12 15 18 9"/></svg>`,
   eye: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"/><circle cx="12" cy="12" r="3"/></svg>`,
-  printer: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="6 9 6 2 18 2 18 9"/><path d="M6 18H4a2 2 0 0 1-2-2v-5a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2v5a2 2 0 0 1-2 2h-2"/><rect x="6" y="14" width="12" height="8"/></svg>`
+  printer: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="6 9 6 2 18 2 18 9"/><path d="M6 18H4a2 2 0 0 1-2-2v-5a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2v5a2 2 0 0 1-2 2h-2"/><rect x="6" y="14" width="12" height="8"/></svg>`,
+  heart: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M20.8 4.6a5.5 5.5 0 0 0-7.8 0L12 5.7l-1-1.1a5.5 5.5 0 0 0-7.8 7.8l1 1.1L12 21l7.8-7.5 1-1.1a5.5 5.5 0 0 0 0-7.8z"/></svg>`,
+  bell: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M18 8a6 6 0 0 0-12 0c0 7-3 9-3 9h18s-3-2-3-9"/><path d="M13.7 21a2 2 0 0 1-3.4 0"/></svg>`
 };
 const ico = (name, cls = "") => `<span class="ico ${cls}">${ICONS[name] || ""}</span>`;
 
@@ -414,6 +419,7 @@ const DICT = {
     adminAcademic: "المواد والمحاضرات",
     adminExams: "بنك الاختبارات",
     adminAnnouncements: "الإعلانات",
+    adminEncouragement: "رسائل التشجيع",
     adminAudit: "سجل التدقيق",
     welcome: "أهلاً د.",
     progress: "إنجاز المنهج",
@@ -554,6 +560,7 @@ const DICT = {
     adminAcademic: "Subjects & Lectures",
     adminExams: "Exams Bank",
     adminAnnouncements: "Announcements",
+    adminEncouragement: "Encouragement Messages",
     adminAudit: "Audit Logs",
     welcome: "Welcome, Dr.",
     progress: "Curriculum Progress",
@@ -1315,6 +1322,7 @@ function renderAppShell(root, path, viewFn) {
     ${hasPerm("academic.manage") ? `<a href="#/admin/academic" class="nav-item ${path === "/admin/academic" ? "active" : ""}">${ico("layers")} ${esc(t("adminAcademic"))}</a>` : ""}
     ${hasPerm("exams.manage") || hasPerm("academic.manage") ? `<a href="#/admin/exams" class="nav-item ${path === "/admin/exams" ? "active" : ""}">${ico("exam")} ${esc(t("adminExams"))}</a>` : ""}
     ${hasPerm("announcements.manage") ? `<a href="#/admin/announcements" class="nav-item ${path === "/admin/announcements" ? "active" : ""}">${ico("megaphone")} ${esc(t("adminAnnouncements"))}</a>` : ""}
+    ${hasPerm("announcements.manage") ? `<a href="#/admin/encouragements" class="nav-item ${path === "/admin/encouragements" ? "active" : ""}">${ico("heart")} ${esc(t("adminEncouragement"))}</a>` : ""}
     ${hasPerm("audit.read") ? `<a href="#/admin/audit-logs" class="nav-item ${path === "/admin/audit-logs" ? "active" : ""}">${ico("shield")} ${esc(t("adminAudit"))}</a>` : ""}
   ` : "";
 
@@ -1363,6 +1371,7 @@ function renderAppShell(root, path, viewFn) {
           <div class="topbar-right">
             ${streakPillHtml(p.stats)}
             <a href="#/leaderboard" class="xp-pill-live" title="لائحة الشرف">${ico("zap", "ico-sm")} Lv.${lvl} • ${xp} XP</a>
+            <button type="button" class="btn btn-secondary btn-icon inbox-btn" data-inbox-btn aria-label="رسائل التشجيع" title="رسائل التشجيع">${ico("bell")}<span class="inbox-badge hidden" data-inbox-badge></span></button>
             ${themeLangHtml()}
             <a href="#/profile" title="${esc(t("profile"))}" style="display:inline-flex;">${renderAvatar(p, 34, "0.82rem")}</a>
           </div>
@@ -1380,6 +1389,8 @@ function renderAppShell(root, path, viewFn) {
     </div>`;
 
   bindThemeLang(root);
+  root.querySelector("[data-inbox-btn]")?.addEventListener("click", openInboxModal);
+  updateInboxBadge();
   const toggleDrawer = (open) => {
     root.querySelector("#sidebar")?.classList.toggle("open", open);
     root.querySelector("#s-back")?.classList.toggle("open", open);
@@ -3031,8 +3042,8 @@ async function renderExamsList(container, selectedSubjectId = "all", activeTab =
                     ${savedDraftForCard ? `<button type="button" class="btn btn-outline" data-discard-draft="${esc(ex.id)}" title="حذف التقدم المحفوظ">✕</button>` : ""}
                     ${latestAttempt ? `<a href="#/exams/review/${encodeURIComponent(latestAttempt.id)}" class="btn btn-outline" title="${esc(t("reviewLastAttempt"))}">${ico("eye", "ico-sm")}</a>` : ""}
                   </div>
-                  <a href="#/exams/study/${encodeURIComponent(ex.id)}" class="btn btn-secondary btn-sm btn-block study-launch-btn ${qCount === 0 ? "disabled" : ""}">
-                    🎮 وضع المذاكرة (لعبة + تصحيح فوري)
+                  <a href="#/exams/study/${encodeURIComponent(ex.id)}" class="btn study-launch-btn ${qCount === 0 ? "disabled" : ""}">
+                    <span class="study-launch-ico">🎮</span> وضع المذاكرة <small>تصحيح فوري</small>
                   </a>
                 </div>
               </div>
@@ -3852,7 +3863,67 @@ function flattenStudyItems(questions) {
   return items;
 }
 
-async function renderStudyQuizRunner(container, examId) {
+function openStudyHelp({ maxHearts = 5, lifelines = 2 } = {}) {
+  const heartsOff = maxHearts === 0;
+  const item = (icon, title, body) => `<div class="study-help-item"><div class="study-help-ico">${icon}</div><div><h4>${title}</h4><p>${body}</p></div></div>`;
+  openModal({
+    title: "إزاي بتلعب؟",
+    panelClass: "study-help-panel",
+    bodyHtml: `<div class="study-help">
+      <p class="study-help-lead">وضع المذاكرة <b>تدريب مش امتحان</b>: بعد كل سؤال بتعرف إجابتك صح ولا غلط وتقرا الشرح فورًا. الهدف إنك تثبّت المعلومة، مش إنك تنجح أو تسقط.</p>
+      ${item("1️⃣", "كل سؤال", "اختار إجابتك (أو اكتبها)، اضغط <b>تحقق من الإجابة</b>، وبعدها هتشوف الإجابة الصح والشرح. اضغط <b>السؤال التالي</b> وكمّل.")}
+      ${heartsOff
+        ? item("🧘", "من غير قلوب", "الاختبار ده متضبط من غير قلوب، يعني الغلط مش بيخصم حاجة. ذاكر على راحتك.")
+        : item("❤️", `القلوب (${maxHearts})`, `كل إجابة غلط أو تخطّي بتخصم قلب. لو القلوب خلصت مفيش مشكلة: تقدر تكمّل بدون قلوب أو تبدأ من أول. وكل <b>5 إجابات صح ورا بعض</b> بتكسب قلب هدية.`)}
+      ${item("🔥", "الكومبو", "الكومبو هو عدد الإجابات الصح ورا بعض من غير غلطة. من <b>٣ صح ورا بعض</b> كل إجابة صح بتديك نقاط مضاعفة. أي غلطة أو تخطّي بتصفّر الكومبو.")}
+      ${item("½", `50:50 (${lifelines} مرات)`, "في أسئلة الاختيار من متعدد بس: بتشيل اختيارين غلط وتسيب اختيارين. السؤال اللي بتستخدمها فيه مش بيزوّد الكومبو، وبياخد نقاط أقل، وبيرجعلك تاني للمراجعة.")}
+      ${item("⚔️", "جولة تثبيت الأخطاء", "الأسئلة اللي غلطت فيها أو تخطيتها أو جاوبتها جزئي بترجعلك في الآخر مرة كمان. دي مش بتغيّر دقتك، دي بس عشان المعلومة تثبت.")}
+      ${item("⚡", "إزاي بتتحسب النقاط؟", "الرقم اللي فوق <b>🎯 نقاط الجولة</b> بيتحرك معاك للحماس بس. الـ <b>XP الحقيقي</b> بيتحسب في الآخر: <b>دقتك من أول محاولة</b> × XP الاختبار، ومعاهم مكافأة كومبو (لحد 30 XP).")}
+      ${item("✍️", "الأسئلة المقالية", "لو التصحيح بالذكاء الاصطناعي شغال هيقيّم إجابتك، ولو لأ هتقارن إجابتك بالنموذجية وتقيّم نفسك.")}
+      ${item("⌨️", "على الكمبيوتر", "اضغط 1-4 أو A-D لاختيار الإجابة، و<b>Enter</b> للتحقق وللسؤال التالي.")}
+      <button type="button" class="btn btn-primary btn-block mt-3" id="study-help-ok">فهمت، يلا نلعب</button>
+    </div>`,
+    onMount: (close) => { document.getElementById("study-help-ok").onclick = close; }
+  });
+}
+
+function getStudyHearts(exam) {
+  const raw = exam?.studyHearts;
+  if (raw === undefined || raw === null || raw === "") return 5;
+  const n = Math.trunc(Number(raw));
+  return Number.isFinite(n) ? Math.min(10, Math.max(0, n)) : 5;
+}
+
+function showStudyBanner(emoji, text, tone = "hot") {
+  document.querySelectorAll(".study-banner").forEach((n) => n.remove());
+  const el = document.createElement("div");
+  el.className = `study-banner tone-${tone}`;
+  el.innerHTML = `<span class="study-banner-emoji">${emoji}</span><strong>${esc(text)}</strong>`;
+  document.body.appendChild(el);
+  setTimeout(() => el.remove(), 1900);
+}
+
+function countUp(el, to, { duration = 900, prefix = "", suffix = "" } = {}) {
+  if (!el) return;
+  const start = performance.now();
+  const step = (now) => {
+    const p = Math.min(1, (now - start) / duration);
+    const eased = 1 - Math.pow(1 - p, 3);
+    el.textContent = `${prefix}${Math.round(to * eased)}${suffix}`;
+    if (p < 1) requestAnimationFrame(step);
+  };
+  requestAnimationFrame(step);
+}
+
+function studyRank(pct) {
+  if (pct >= 90) return { stars: 3, title: "أسطورة الطب البيطري", line: "مستواك عالي جدًا — الامتحان ده بتاعك بإذن الله 👑" };
+  if (pct >= 75) return { stars: 3, title: "دكتور شاطر", line: "أداء قوي! شوية تثبيت للأخطاء وتبقى في القمة 🌟" };
+  if (pct >= 55) return { stars: 2, title: "ماشي صح", line: "أساس كويس — جولة تانية وهتتحسن بشكل ملحوظ 💪" };
+  if (pct >= 30) return { stars: 1, title: "بداية موفقة", line: "كل جولة بتثبّت معلومة جديدة، كمّل ومتقلقش 🌱" };
+  return { stars: 1, title: "أول خطوة", line: "الأهم إنك بدأت — الغلطات هي أسرع طريق للفهم 🐾" };
+}
+
+async function renderStudyQuizRunner(container, examId, opts = {}) {
   cleanupInteractive();
   const snap = await getDoc(doc(db, "exams", examId)).catch(() => null);
   if (!snap || !snap.exists()) {
@@ -3881,8 +3952,15 @@ async function renderStudyQuizRunner(container, examId) {
   let masteredCount = 0;
   const totalTargetCount = allItems.length;
   let curIndex = 0, curAnswer = null, curGrade = null, curState = "answering";
-  let combo = 0, bestCombo = 0, maxHearts = 5, hearts = maxHearts, unlimitedHearts = false;
+  let combo = 0, bestCombo = 0, maxHearts = getStudyHearts(exam), hearts = maxHearts, unlimitedHearts = false;
+  const heartsOff = maxHearts === 0; // الأدمن قفل القلوب لهذا الاختبار
   let inRetryRound = false, gameFinished = false, startedAt = Date.now(), passageOpen = true;
+  // --- جديد: عناصر اللعبة ---
+  const MAX_LIFELINES = 2;
+  let lifelines = MAX_LIFELINES;
+  const eliminatedByKey = new Map();   // key -> Set(optionIdx) تم حذفها بـ 50:50
+  const assistedKeys = new Set();      // أسئلة اتحلت بمساعدة 50:50
+  let sessionXp = 0, freshQ = true, halfwayShown = false, started = Boolean(opts.skipIntro);
 
   const setFirstAnswer = (item, ans) => {
     if (item.isRetry) return;
@@ -3897,11 +3975,14 @@ async function renderStudyQuizRunner(container, examId) {
   const formatDuration = (sec) => `${Math.floor(sec / 60)}:${String(sec % 60).padStart(2, "0")}`;
 
   function getHeartsHtml() {
+    if (heartsOff) return "";
     if (unlimitedHearts) return `<span class="study-hearts unlimited">∞ ❤️</span>`;
     let out = "";
     for (let i = 0; i < maxHearts; i++) out += `<span class="study-heart ${i < hearts ? "full" : "lost"}">${i < hearts ? "❤️" : "🖤"}</span>`;
-    return `<div class="study-hearts">${out}</div>`;
+    return `<div class="study-hearts" aria-label="القلوب المتبقية ${hearts}">${out}</div>`;
   }
+
+  function comboTier() { return combo >= 10 ? "legend" : combo >= 5 ? "blaze" : combo >= 3 ? "hot" : "warm"; }
 
   function renderCorrectAnswerBlock(q, grade) {
     if (q.type === "mcq") {
@@ -3920,19 +4001,38 @@ async function renderStudyQuizRunner(container, examId) {
   }
 
   function applyOutcome(item, grade, { wasSkipped = false } = {}) {
+    const assisted = assistedKeys.has(item.key) && !item.isRetry;
+    grade._assisted = assisted;
     if (grade.status === "correct") {
-      masteredCount++; combo++; if (combo > bestCombo) bestCombo = combo;
-      playStudySound(combo >= 3 ? "combo" : "correct");
-      xpPop(combo >= 3 ? 10 : 5);
+      masteredCount++;
+      if (assisted) {
+        // صح بمساعدة 50:50: مفيش كومبو، نقاط أقل، وبيرجع تاني للمراجعة
+        sessionXp += 2; playStudySound("partial"); xpPop(2);
+        if (!seenRetryKeys.has(item.key)) { seenRetryKeys.add(item.key); retryQueue.push({ ...item, isRetry: true }); }
+      } else {
+        combo++; if (combo > bestCombo) bestCombo = combo;
+        const gain = combo >= 3 ? 10 : 5;
+        sessionXp += gain; playStudySound(combo >= 3 ? "combo" : "correct"); xpPop(gain);
+        if (combo === 3) showStudyBanner("🔥", "كومبو ×3 — بدأت تولّع!", "hot");
+        else if (combo === 5) showStudyBanner("⚡", "كومبو ×5 — مفيش حد يوقفك!", "blaze");
+        else if (combo === 10) showStudyBanner("👑", "كومبو ×10 — أسطورة!", "legend");
+        if (!heartsOff && combo > 0 && combo % 5 === 0 && !unlimitedHearts && hearts < maxHearts) {
+          hearts++; toast("❤️ كسبت قلب جديد بسبب الكومبو!", "success");
+        }
+      }
     } else if (grade.status === "partial") {
-      masteredCount++; combo = 0; playStudySound("partial");
+      masteredCount++; combo = 0; sessionXp += 1; playStudySound("partial");
       if (!item.isRetry && !seenRetryKeys.has(item.key)) { seenRetryKeys.add(item.key); retryQueue.push({ ...item, isRetry: true }); }
     } else {
-      combo = 0; if (!unlimitedHearts && hearts > 0) hearts--; playStudySound("wrong");
+      combo = 0; if (!heartsOff && !unlimitedHearts && hearts > 0) hearts--; playStudySound("wrong");
+      navigator.vibrate?.([30, 40, 30]);
       if (!item.isRetry && !seenRetryKeys.has(item.key)) { seenRetryKeys.add(item.key); retryQueue.push({ ...item, isRetry: true }); }
     }
     grade._wasSkipped = wasSkipped;
     curGrade = grade; curState = "feedback"; renderStep();
+    if (!halfwayShown && !inRetryRound && totalTargetCount >= 6 && masteredCount >= Math.ceil(totalTargetCount / 2)) {
+      halfwayShown = true; showStudyBanner("🚀", "نص الطريق خلص — كمّل يا بطل!", "calm");
+    }
   }
 
   async function checkCurrentAnswer({ skip = false } = {}) {
@@ -3965,16 +4065,31 @@ async function renderStudyQuizRunner(container, examId) {
     applyOutcome(item, grade);
   }
 
+  function useLifeline() {
+    if (curState !== "answering" || lifelines <= 0) return;
+    const item = queue[curIndex], q = item.question;
+    if (q.type !== "mcq" || eliminatedByKey.has(item.key + (item.isRetry ? "r" : ""))) return;
+    const rightIdx = Number(q.answer);
+    const wrong = (q.options || []).map((_, i) => i).filter((i) => i !== rightIdx);
+    if (wrong.length < 3) { toast("50:50 بتشتغل بس لو في 4 اختيارات أو أكتر", "warning"); return; }
+    const shuffled = wrong.sort(() => Math.random() - 0.5);
+    const removed = new Set(shuffled.slice(0, 2));
+    eliminatedByKey.set(item.key + (item.isRetry ? "r" : ""), removed);
+    if (!item.isRetry) assistedKeys.add(item.key);
+    if (curAnswer !== null && removed.has(curAnswer)) curAnswer = null;
+    lifelines--; playStudySound("partial"); renderStep();
+  }
+
   function advanceToNext() {
     if (curState !== "feedback" || gameFinished) return;
-    if (!unlimitedHearts && hearts === 0) {
+    if (!heartsOff && !unlimitedHearts && hearts === 0) {
       openModal({
         title: "💔 خلصت قلوبك في الجولة!",
         panelClass: "levelup-panel",
-        bodyHtml: `<div class="levelup"><div class="mascot-bob">${mascot("sad", 118)}</div><h2>ولا يهمك يا بطل!</h2><div class="stack mt-4"><button type="button" class="btn btn-primary btn-block" id="study-continue-free">∞ كمّل بدون قلوب</button><button type="button" class="btn btn-secondary btn-block" id="study-restart-fresh">🔁 ابدأ الجولة من جديد</button><button type="button" class="btn btn-outline btn-block" id="study-end-now">إنهاء وحفظ النتيجة</button></div></div>`,
+        bodyHtml: `<div class="levelup"><div class="mascot-bob">${mascot("sad", 118)}</div><h2>ولا يهمك يا بطل!</h2><p class="text-sm text-muted">الغلطة بتعلّم أكتر من الصح — اختار تكمّل إزاي:</p><div class="stack mt-4"><button type="button" class="btn btn-primary btn-block" id="study-continue-free">∞ كمّل بدون قلوب</button><button type="button" class="btn btn-secondary btn-block" id="study-restart-fresh">🔁 ابدأ الجولة من جديد</button><button type="button" class="btn btn-outline btn-block" id="study-end-now">إنهاء وحفظ النتيجة</button></div></div>`,
         onMount: (close) => {
           document.getElementById("study-continue-free").onclick = () => { unlimitedHearts = true; close(); proceedIndex(); };
-          document.getElementById("study-restart-fresh").onclick = () => { close(); renderStudyQuizRunner(container, exam.id); };
+          document.getElementById("study-restart-fresh").onclick = () => { close(); renderStudyQuizRunner(container, exam.id, { skipIntro: true }); };
           document.getElementById("study-end-now").onclick = () => { close(); finishStudyMode(); };
         }
       });
@@ -3984,15 +4099,15 @@ async function renderStudyQuizRunner(container, examId) {
   }
 
   function proceedIndex() {
-    if (curIndex < queue.length - 1) { curIndex++; curAnswer = null; curGrade = null; curState = "answering"; renderStep(); window.scrollTo({ top: 0, behavior: "smooth" }); return; }
+    if (curIndex < queue.length - 1) { curIndex++; curAnswer = null; curGrade = null; curState = "answering"; freshQ = true; renderStep(); window.scrollTo({ top: 0, behavior: "smooth" }); return; }
     if (!inRetryRound && retryQueue.length > 0) { renderRetryInterstitial(); return; }
     finishStudyMode();
   }
 
   function renderRetryInterstitial() {
     cleanupInteractive();
-    container.innerHTML = `<div class="study-wrap"><div class="card study-interstitial animate-in"><div class="mascot-bob mb-3">${mascot("think", 128)}</div><span class="badge badge-warning mb-2">⚔️ جولة تثبيت الأخطاء</span><h1 class="page-title mb-2" style="justify-content:center;">يلا نصلّح الـ ${retryQueue.length} أسئلة اللي فلتوا منك!</h1><div class="flex-row flex-wrap mt-5" style="justify-content:center;gap:12px;"><button type="button" class="btn btn-primary" id="start-retry-round">🔥 يلا نبدأ تصحيح الأخطاء</button><button type="button" class="btn btn-secondary" id="skip-retry-round">إنهاء وعرض النتيجة الآن</button></div></div></div>`;
-    container.querySelector("#start-retry-round").onclick = () => { inRetryRound = true; queue = [...retryQueue]; retryQueue = []; curIndex = 0; curAnswer = null; curGrade = null; curState = "answering"; attachKeyHandler(); renderStep(); };
+    container.innerHTML = `<div class="study-wrap"><div class="card study-interstitial animate-in"><div class="mascot-bob mb-3">${mascot("think", 128)}</div><span class="badge badge-warning mb-2">⚔️ جولة تثبيت الأخطاء</span><h1 class="page-title mb-2" style="justify-content:center;">يلا نصلّح الـ ${retryQueue.length} أسئلة اللي فلتوا منك!</h1><p class="page-subtitle">كل سؤال هنا هتشوفه مرة كمان — لما تجيبه صح بيتثبت في دماغك.</p><div class="flex-row flex-wrap mt-5" style="justify-content:center;gap:12px;"><button type="button" class="btn btn-primary" id="start-retry-round">🔥 يلا نبدأ تصحيح الأخطاء</button><button type="button" class="btn btn-secondary" id="skip-retry-round">إنهاء وعرض النتيجة الآن</button></div></div></div>`;
+    container.querySelector("#start-retry-round").onclick = () => { inRetryRound = true; queue = [...retryQueue]; retryQueue = []; curIndex = 0; curAnswer = null; curGrade = null; curState = "answering"; freshQ = true; attachKeyHandler(); renderStep(); };
     container.querySelector("#skip-retry-round").onclick = () => finishStudyMode();
   }
 
@@ -4006,6 +4121,8 @@ async function renderStudyQuizRunner(container, examId) {
     const comboBonus = bestCombo >= 3 ? Math.min(30, bestCombo * 3) : 0;
     const earnedXp = baseXp + comboBonus;
     const examTitle = pick(exam, "title");
+    const rank = studyRank(finalEval.percentage);
+    const weakCount = seenRetryKeys.size;
     let savedAttemptId = null;
     try {
       const ref = await addDoc(collection(db, "examAttempts"), {
@@ -4016,19 +4133,46 @@ async function renderStudyQuizRunner(container, examId) {
       savedAttemptId = ref.id;
     } catch (err) { toast(`تعذر حفظ الجولة: ${mapError(err)}`, "warning"); }
     await awardXp(earnedXp, `وضع المذاكرة: ${examTitle} (${finalEval.percentage}%)`);
-    playStudySound("win"); launchConfetti(finalEval.percentage >= 80 ? 200 : 120, 2900);
-    container.innerHTML = `<div class="study-wrap"><div class="card study-summary animate-in"><div class="mascot-bob mb-2">${mascot(finalEval.percentage >= 85 ? "cheer" : "happy", 134)}</div><span class="badge badge-gold mb-2">🎮 انتهت جولة المذاكرة</span><h1 class="page-title mb-2" style="justify-content:center;">${finalEval.percentage}% دقة أول محاولة</h1><p class="page-subtitle mb-5">${esc(examTitle)}</p><div class="study-summary-stats"><div class="study-stat-tile acc"><span class="text-xs fw-bold">الدقة</span><strong>${finalEval.percentage}%</strong></div><div class="study-stat-tile combo"><span class="text-xs fw-bold">أعلى كومبو</span><strong>🔥 ×${bestCombo}</strong></div><div class="study-stat-tile time"><span class="text-xs fw-bold">الوقت</span><strong>${formatDuration(elapsedSec)}</strong></div><div class="study-stat-tile xp"><span class="text-xs fw-bold">نقاط XP</span><strong>+${earnedXp}</strong></div></div><div class="flex-row flex-wrap mt-6" style="justify-content:center;gap:10px;"><button type="button" class="btn btn-primary" id="study-replay-btn">🔁 العب تاني</button>${savedAttemptId ? `<a href="#/exams/review/${encodeURIComponent(savedAttemptId)}" class="btn btn-outline">${ico("eye", "ico-sm")} عرض الامتحان متصحح</a>` : ""}<a href="#/exams" class="btn btn-secondary">← ${esc(t("backToExams"))}</a></div></div></div>`;
-    container.querySelector("#study-replay-btn")?.addEventListener("click", () => renderStudyQuizRunner(container, exam.id));
+    playStudySound("win"); launchConfetti(rank.stars === 3 ? 220 : rank.stars === 2 ? 140 : 80, 2900);
+    const weakItems = allItems.filter((it) => seenRetryKeys.has(it.key)).slice(0, 6);
+    const weakHtml = weakItems.length ? `<div class="study-weak-list"><h3>🎯 راجع الأسئلة دي قبل الامتحان</h3>${weakItems.map((it) => `<div class="study-weak-item" dir="auto"><span class="study-q-num">${esc(it.label)}</span><span>${esc(String(it.question.q || "").slice(0, 110))}</span></div>`).join("")}${seenRetryKeys.size > weakItems.length ? `<p class="text-xs text-muted">+ ${seenRetryKeys.size - weakItems.length} أسئلة تانية في "عرض الامتحان متصحح"</p>` : ""}</div>` : `<p class="study-weak-none">🎉 مفيش ولا سؤال محتاج مراجعة!</p>`;
+    const firstName = String(state.profile?.fullName || "").trim().split(/\s+/)[0] || "يا دكتور";
+    const starsHtml = [1, 2, 3].map((n) => `<span class="study-star ${n <= rank.stars ? "on" : ""}" style="--d:${n * 260}ms">★</span>`).join("");
+    container.innerHTML = `<div class="study-wrap study-wrap-end"><div class="card study-summary animate-in">
+      <div class="study-summary-hero"><div class="mascot-bob">${mascot(rank.stars >= 2 ? "cheer" : "happy", 124)}</div>
+        <div class="study-stars" aria-label="${rank.stars} من 3 نجوم">${starsHtml}</div>
+        <h1 class="study-rank-title">${esc(rank.title)}</h1>
+        <p class="study-rank-line">${esc(firstName)}، ${esc(rank.line)}</p></div>
+      <div class="study-ring" style="--pct:${finalEval.percentage}"><div class="study-ring-inner"><strong id="sum-acc">0%</strong><span>دقة أول محاولة</span></div></div>
+      <p class="page-subtitle mb-2">${esc(examTitle)}</p>
+      <div class="study-summary-stats">
+        <div class="study-stat-tile combo"><span class="text-xs fw-bold">أعلى كومبو</span><strong>🔥 ×${bestCombo}</strong></div>
+        <div class="study-stat-tile time"><span class="text-xs fw-bold">الوقت</span><strong>${formatDuration(elapsedSec)}</strong></div>
+        <div class="study-stat-tile weak"><span class="text-xs fw-bold">محتاجة مراجعة</span><strong>${weakCount}</strong></div>
+        <div class="study-stat-tile xp"><span class="text-xs fw-bold">نقاط XP</span><strong id="sum-xp">+0</strong></div>
+      </div>
+      ${weakHtml}
+      <p class="study-xp-breakdown">${baseXp} XP على الدقة${comboBonus ? ` + ${comboBonus} XP مكافأة الكومبو` : ""}</p>
+      <div class="flex-row flex-wrap mt-5" style="justify-content:center;gap:10px;">
+        <button type="button" class="btn btn-primary" id="study-replay-btn">🔁 العب تاني</button>
+        ${savedAttemptId ? `<a href="#/exams/review/${encodeURIComponent(savedAttemptId)}" class="btn btn-outline">${ico("eye", "ico-sm")} عرض الامتحان متصحح</a>` : ""}
+        <a href="#/exams" class="btn btn-secondary">← ${esc(t("backToExams"))}</a>
+      </div></div></div>`;
+    countUp(container.querySelector("#sum-acc"), finalEval.percentage, { suffix: "%" });
+    countUp(container.querySelector("#sum-xp"), earnedXp, { prefix: "+" });
+    container.querySelector("#study-replay-btn")?.addEventListener("click", () => renderStudyQuizRunner(container, exam.id, { skipIntro: true }));
   }
 
-  function renderControl(q) {
+  function renderControl(q, item) {
     const locked = curState !== "answering";
     if (q.type === "mcq") {
       const rightIdx = Number(q.answer);
-      return `<div class="stack">${(q.options || []).map((opt, oIdx) => {
+      const gone = eliminatedByKey.get(item.key + (item.isRetry ? "r" : "")) || new Set();
+      return `<div class="stack st-options">${(q.options || []).map((opt, oIdx) => {
         const isPicked = curAnswer === oIdx, isRight = oIdx === rightIdx;
         let cls = curState === "feedback" ? (isRight ? "correct" : (isPicked ? "wrong" : "")) : (isPicked ? "selected" : "");
-        return `<button type="button" class="quiz-option ${cls}" data-st-opt="${oIdx}" ${locked ? "disabled" : ""} dir="${detectTextDirection(opt)}"><span class="quiz-opt-letter">${esc(optionIndexToLetter(oIdx, "en"))}</span><span>${esc(opt)}</span></button>`;
+        if (gone.has(oIdx)) cls += " eliminated";
+        return `<button type="button" class="quiz-option ${cls}" style="--i:${oIdx}" data-st-opt="${oIdx}" ${locked || gone.has(oIdx) ? "disabled" : ""} dir="${detectTextDirection(opt)}"><span class="quiz-opt-letter">${esc(optionIndexToLetter(oIdx, "en"))}</span><span>${esc(opt)}</span></button>`;
       }).join("")}</div>`;
     }
     if (q.type === "tf") {
@@ -4036,7 +4180,7 @@ async function renderStudyQuizRunner(container, examId) {
       const box = (val, label, iconName) => {
         const isPicked = curAnswer === val, isRight = rightBool === val;
         let cls = curState === "feedback" ? (isRight ? "correct" : (isPicked ? "wrong" : "")) : (isPicked ? "selected" : "");
-        return `<button type="button" class="quiz-option tf-option ${cls}" data-st-tf="${val}" ${locked ? "disabled" : ""}><span class="quiz-opt-letter">${ico(iconName, "ico-sm")}</span><span>${esc(label)}</span></button>`;
+        return `<button type="button" class="quiz-option tf-option ${cls}" style="--i:${val ? 0 : 1}" data-st-tf="${val}" ${locked ? "disabled" : ""}><span class="quiz-opt-letter">${ico(iconName, "ico-sm")}</span><span>${esc(label)}</span></button>`;
       };
       return `<div class="tf-grid">${box(true, t("trueLabel"), "check")}${box(false, t("falseLabel"), "x")}</div>`;
     }
@@ -4050,20 +4194,56 @@ async function renderStudyQuizRunner(container, examId) {
     if (curState === "checking") return `<div class="study-drawer state-checking"><div class="study-drawer-inner" style="justify-content:center;gap:14px;"><div class="spinner" style="width:28px;height:28px;"></div><strong>جاري تصحيح AI...</strong></div></div>`;
     if (curState === "await_self") return `<div class="study-drawer state-partial"><div class="study-drawer-inner study-drawer-col"><div class="study-fb-head"><div class="study-fb-badge">?</div><strong>قارن إجابتك بالإجابة النموذجية</strong></div>${renderCorrectAnswerBlock(q, curGrade)}${q.explanation ? `<div class="study-fb-exp"><strong>💡 الشرح:</strong> ${esc(q.explanation)}</div>` : ""}<div class="self-grade-group mt-3"><button type="button" class="self-grade-btn active-full" data-st-rate="1">✓ صح كاملة</button><button type="button" class="self-grade-btn active-partial" data-st-rate="0.5">◐ صح جزئي</button><button type="button" class="self-grade-btn active-zero" data-st-rate="0">✕ غلط — هعيدها</button></div></div></div>`;
     const st = curGrade?.status || "wrong";
+    const assisted = Boolean(curGrade?._assisted);
     const drawerCls = st === "correct" ? "state-correct" : st === "partial" ? "state-partial" : "state-wrong";
-    const title = st === "correct" ? (item.isRetry ? pickRand(STUDY_PRAISE_RETRY) : combo >= 3 ? `${pickRand(STUDY_PRAISE_COMBO)} (×${combo})` : pickRand(STUDY_PRAISE_OK)) : (st === "partial" ? "إجابة جزئية" : (curGrade?._wasSkipped ? "تم التخطي" : pickRand(STUDY_PRAISE_WRONG)));
+    const title = st === "correct"
+      ? (assisted ? "صح بمساعدة 50:50 — هتراجعها تاني 👀" : item.isRetry ? pickRand(STUDY_PRAISE_RETRY) : combo >= 3 ? `${pickRand(STUDY_PRAISE_COMBO)} (×${combo})` : pickRand(STUDY_PRAISE_OK))
+      : (st === "partial" ? "إجابة جزئية" : (curGrade?._wasSkipped ? "تم التخطي" : pickRand(STUDY_PRAISE_WRONG)));
+    const gainChip = st === "correct" ? `<span class="study-gain-chip">+${assisted ? 2 : combo >= 3 ? 10 : 5} XP</span>` : st === "wrong" && !heartsOff && !unlimitedHearts ? `<span class="study-gain-chip loss">−1 ❤️</span>` : "";
     const nextLabel = curIndex >= queue.length - 1 ? (!inRetryRound && retryQueue.length > 0 ? `جولة الأخطاء (${retryQueue.length}) ←` : "عرض النتيجة النهائية ←") : "السؤال التالي ←";
-    return `<div class="study-drawer ${drawerCls} animate-drawer"><div class="study-drawer-inner study-drawer-fb"><div class="study-fb-body"><div class="study-fb-head"><div class="study-fb-badge">${st === "correct" ? "✓" : st === "partial" ? "◐" : "✕"}</div><div class="study-fb-mascot">${mascot(st === "correct" ? "cheer" : st === "partial" ? "think" : "sad", 54)}</div><h3 class="study-fb-title">${esc(title)}</h3></div>${renderCorrectAnswerBlock(q, curGrade)}${q.explanation ? `<div class="study-fb-exp"><strong>💡 الشرح:</strong> ${esc(q.explanation)}</div>` : ""}</div><button type="button" class="btn ${st === "correct" ? "btn-success" : "btn-primary"} study-cta" id="st-next-btn">${esc(nextLabel)}</button></div></div>`;
+    return `<div class="study-drawer ${drawerCls} animate-drawer"><div class="study-drawer-inner study-drawer-fb"><div class="study-fb-body"><div class="study-fb-head"><div class="study-fb-badge">${st === "correct" ? "✓" : st === "partial" ? "◐" : "✕"}</div><div class="study-fb-mascot">${mascot(st === "correct" ? "cheer" : st === "partial" ? "think" : "sad", 54)}</div><h3 class="study-fb-title">${esc(title)}</h3>${gainChip}</div>${renderCorrectAnswerBlock(q, curGrade)}${q.explanation ? `<div class="study-fb-exp"><strong>💡 الشرح:</strong> ${esc(q.explanation)}</div>` : ""}</div><button type="button" class="btn ${st === "correct" ? "btn-success" : "btn-primary"} study-cta" id="st-next-btn">${esc(nextLabel)}</button></div></div>`;
+  }
+
+  function renderIntro() {
+    const qCount = totalTargetCount;
+    container.innerHTML = `<div class="study-wrap study-wrap-end"><div class="card study-intro animate-in">
+      <a href="#/exams" class="btn btn-secondary btn-icon study-intro-close" aria-label="رجوع">${ico("x", "ico-sm")}</a>
+      <div class="mascot-bob">${mascot("happy", 132)}</div>
+      <span class="badge badge-gold">🎮 وضع المذاكرة</span>
+      <h1 class="study-intro-title">${esc(pick(exam, "title"))}</h1>
+      ${subjectLabel ? `<p class="page-subtitle">${esc(subjectLabel)}</p>` : ""}
+      <div class="study-steps">
+        <div class="study-step"><b>1</b><span>اختار إجابتك</span></div>
+        <div class="study-step"><b>2</b><span>اضغط "تحقق"</span></div>
+        <div class="study-step"><b>3</b><span>اقرا الشرح وكمّل</span></div>
+      </div>
+      <p class="study-intro-note">مفيش وقت ومفيش رسوب — ده تدريب. ${qCount} سؤال${heartsOff ? "، من غير قلوب" : `، و${maxHearts} قلوب`}، وأي سؤال تغلط فيه هيرجعلك في الآخر عشان يثبت.</p>
+      <div class="study-chips">
+        ${heartsOff ? "" : `<span class="study-chip">❤️ ${maxHearts} قلوب</span>`}
+        <span class="study-chip">🔥 كومبو = نقاط أكتر</span>
+        <span class="study-chip">½ 50:50 × ${MAX_LIFELINES}</span>
+      </div>
+      <button type="button" class="btn btn-secondary study-help-link" id="study-help-open">❓ اشرحلي اللعبة بالتفصيل</button>
+      <button type="button" class="btn btn-primary btn-block study-cta study-start-btn" id="study-start">يلا نبدأ</button>
+    </div></div>`;
+    container.querySelector("#study-help-open").onclick = () => openStudyHelp({ maxHearts, lifelines: MAX_LIFELINES });
+    container.querySelector("#study-start").onclick = () => { started = true; startedAt = Date.now(); freshQ = true; renderStep(); };
   }
 
   function renderStep() {
+    if (!started) { renderIntro(); return; }
     const item = queue[curIndex], q = item.question;
     const progressPct = inRetryRound ? Math.round(((curIndex + (curState === "feedback" ? 1 : 0)) / Math.max(1, queue.length)) * 100) : Math.min(100, Math.round((masteredCount / Math.max(1, totalTargetCount)) * 100));
     const img = safeUrl(q.imageUrl), pImg = safeUrl(item.passageImageUrl);
-    container.innerHTML = `<div class="study-wrap"><div class="study-topbar"><a href="#/exams" class="btn btn-secondary btn-icon">${ico("x", "ico-sm")}</a><div class="study-progress-shell"><div class="progress-track study-progress-track"><div class="progress-fill ${inRetryRound ? "is-retry" : ""}" style="width:${progressPct}%"></div></div><span class="text-xs fw-bold text-muted">${inRetryRound ? `أخطاء ${curIndex + 1}/${queue.length}` : `${curIndex + 1}/${queue.length}`}</span></div>${combo >= 2 ? `<span class="study-combo-pill">🔥 ×${combo}</span>` : ""}${getHeartsHtml()}<button type="button" class="btn btn-secondary btn-icon" id="st-sound-btn">${studySoundEnabled ? "🔊" : "🔇"}</button></div><div class="study-stage">${item.isRetry ? `<div class="study-retry-banner">🔁 سؤال للمراجعة</div>` : ""}${item.passage ? `<details class="card study-passage-box" ${passageOpen ? "open" : ""}><summary class="study-passage-summary">${esc(item.passageTitle)}</summary>${pImg ? `<img src="${esc(pImg)}" style="max-width:100%;max-height:220px;border-radius:12px;margin:0.75rem 0;" />` : ""}<div class="passage-body mt-2">${esc(item.passage)}</div></details>` : ""}<div class="card study-q-card animate-in"><div class="flex-between mb-3"><div class="flex-row flex-wrap"><span class="badge badge-indigo">سؤال ${esc(item.label)}</span>${qTypeBadge(q.type)}</div><span class="badge badge-neutral">${q.points} ${esc(t("pointsLabel"))}</span></div><h2 class="study-q-title" dir="${detectTextDirection(q.q)}">${esc(q.q)}</h2>${img ? `<img src="${esc(img)}" class="study-q-img" />` : ""}${renderControl(q)}</div></div>${renderDrawerHtml(item)}</div>`;
+    const isFresh = freshQ; freshQ = false;
+    const fx = curState === "feedback" ? (curGrade?.status === "correct" ? "fx-correct" : curGrade?.status === "wrong" ? "fx-wrong" : "fx-partial") : "";
+    const canLifeline = q.type === "mcq" && curState === "answering" && lifelines > 0 && !eliminatedByKey.has(item.key + (item.isRetry ? "r" : "")) && (q.options || []).length >= 4;
+    container.innerHTML = `<div class="study-wrap"><div class="study-topbar"><a href="#/exams" class="btn btn-secondary btn-icon" aria-label="خروج">${ico("x", "ico-sm")}</a><div class="study-progress-shell"><div class="progress-track study-progress-track"><div class="progress-fill ${inRetryRound ? "is-retry" : ""}" style="width:${progressPct}%"></div></div><span class="text-xs fw-bold text-muted">${inRetryRound ? `أخطاء ${curIndex + 1}/${queue.length}` : `${curIndex + 1}/${queue.length}`}</span></div>${combo >= 2 ? `<span class="study-combo-pill tier-${comboTier()}">🔥 ×${combo}</span>` : ""}<span class="study-xp-chip" title="نقاط الجولة — للحماس بس، الـ XP الحقيقي بيتحسب في الآخر">🎯 ${sessionXp}</span>${getHeartsHtml()}<button type="button" class="btn btn-secondary btn-icon" id="st-help-btn" aria-label="شرح اللعبة">؟</button><button type="button" class="btn btn-secondary btn-icon" id="st-sound-btn" aria-label="الصوت">${studySoundEnabled ? "🔊" : "🔇"}</button></div><div class="study-stage ${isFresh ? "stagger" : ""}">${item.isRetry ? `<div class="study-retry-banner">🔁 سؤال للمراجعة</div>` : ""}${item.passage ? `<details class="card study-passage-box" ${passageOpen ? "open" : ""}><summary class="study-passage-summary">${esc(item.passageTitle)}</summary>${pImg ? `<img src="${esc(pImg)}" style="max-width:100%;max-height:220px;border-radius:12px;margin:0.75rem 0;" />` : ""}<div class="passage-body mt-2">${esc(item.passage)}</div></details>` : ""}<div class="card study-q-card ${isFresh ? "animate-in" : ""} ${fx}"><div class="flex-between mb-3"><div class="flex-row flex-wrap"><span class="study-q-num">${esc(item.label)}</span>${qTypeBadge(q.type)}</div><div class="flex-row" style="gap:8px;">${canLifeline ? `<button type="button" class="study-lifeline" id="st-lifeline" title="يشيل اختيارين غلط">½ <small>×${lifelines}</small></button>` : ""}<span class="badge badge-neutral">${q.points} ${esc(t("pointsLabel"))}</span></div></div><h2 class="study-q-title" dir="${detectTextDirection(q.q)}">${esc(q.q)}</h2>${img ? `<img src="${esc(img)}" class="study-q-img" />` : ""}${renderControl(q, item)}</div></div>${renderDrawerHtml(item)}</div>`;
     const detailsEl = container.querySelector(".study-passage-box");
     detailsEl?.addEventListener("toggle", () => { passageOpen = detailsEl.open; });
     container.querySelector("#st-sound-btn")?.addEventListener("click", () => { studySoundEnabled = !studySoundEnabled; localStorage.setItem("akhilla_study_sound", studySoundEnabled ? "on" : "off"); renderStep(); });
+    container.querySelector("#st-help-btn")?.addEventListener("click", () => openStudyHelp({ maxHearts, lifelines: MAX_LIFELINES }));
+    container.querySelector("#st-lifeline")?.addEventListener("click", useLifeline);
     container.querySelectorAll("[data-st-opt]").forEach((btn) => { btn.onclick = () => { if (curState !== "answering") return; curAnswer = Number(btn.dataset.stOpt); container.querySelectorAll("[data-st-opt]").forEach((b) => b.classList.toggle("selected", Number(b.dataset.stOpt) === curAnswer)); const chk = document.getElementById("st-check-btn"); if (chk) chk.disabled = false; }; });
     container.querySelectorAll("[data-st-tf]").forEach((btn) => { btn.onclick = () => { if (curState !== "answering") return; curAnswer = btn.dataset.stTf === "true"; container.querySelectorAll("[data-st-tf]").forEach((b) => b.classList.toggle("selected", (b.dataset.stTf === "true") === curAnswer)); const chk = document.getElementById("st-check-btn"); if (chk) chk.disabled = false; }; });
     const termInp = container.querySelector("#st-term-inp");
@@ -4079,7 +4259,8 @@ async function renderStudyQuizRunner(container, examId) {
   function attachKeyHandler() {
     if (activeKeyHandler) window.removeEventListener("keydown", activeKeyHandler);
     activeKeyHandler = (e) => {
-      if (gameFinished) return;
+      if (gameFinished || document.getElementById("m-backdrop")) return;
+      if (!started) { if (e.key === "Enter") { e.preventDefault(); started = true; startedAt = Date.now(); freshQ = true; renderStep(); } return; }
       const tag = document.activeElement?.tagName, key = e.key.toLowerCase();
       if (e.key === "Enter") {
         if (tag === "TEXTAREA" && !e.ctrlKey && !e.metaKey) return;
@@ -4089,8 +4270,11 @@ async function renderStudyQuizRunner(container, examId) {
       }
       if (curState !== "answering" || ["INPUT", "TEXTAREA", "SELECT"].includes(tag)) return;
       const q = queue[curIndex]?.question;
-      if (q?.type === "mcq") { const map = { "1":0,a:0,"2":1,b:1,"3":2,c:2,"4":3,d:3,"5":4,e:4,"6":5,f:5 }; if (key in map && map[key] < (q.options?.length || 0)) { curAnswer = map[key]; renderStep(); } }
-      else if (q?.type === "tf") { if (key==="1"||key==="t"||key==="a") { curAnswer = true; renderStep(); } if (key==="2"||key==="f"||key==="b") { curAnswer = false; renderStep(); } }
+      if (q?.type === "mcq") {
+        const map = { "1":0,a:0,"2":1,b:1,"3":2,c:2,"4":3,d:3,"5":4,e:4,"6":5,f:5 };
+        const gone = eliminatedByKey.get(queue[curIndex].key + (queue[curIndex].isRetry ? "r" : "")) || new Set();
+        if (key in map && map[key] < (q.options?.length || 0) && !gone.has(map[key])) { curAnswer = map[key]; renderStep(); }
+      } else if (q?.type === "tf") { if (key==="1"||key==="t"||key==="a") { curAnswer = true; renderStep(); } if (key==="2"||key==="f"||key==="b") { curAnswer = false; renderStep(); } }
     };
     window.addEventListener("keydown", activeKeyHandler);
   }
@@ -5160,6 +5344,7 @@ async function renderAdminExams(container, selectedExamId = null) {
         <div class="flex-row">
           <input name="durationMinutes" type="number" min="0" class="form-control" placeholder="المدة (د)" value="15" title="المدة بالدقائق (0=مفتوح)" />
           <input name="xpReward" type="number" min="0" class="form-control" placeholder="XP" value="80" title="أقصى نقاط XP للاختبار" />
+          <input name="studyHearts" type="number" min="0" max="10" class="form-control" placeholder="❤️" value="5" title="عدد قلوب وضع المذاكرة (0 = بدون قلوب)" />
           <button type="submit" class="btn btn-primary" ${subjects.length === 0 ? "disabled" : ""}>إنشاء</button>
         </div>
       </form>
@@ -5573,6 +5758,7 @@ async function renderAdminExams(container, selectedExamId = null) {
       titleEn: d.titleAr.trim(),
       durationMinutes: Number(d.durationMinutes || 0),
       xpReward: Math.max(0, Number(d.xpReward ?? 80)),
+      studyHearts: getStudyHearts({ studyHearts: d.studyHearts }),
       isPublished: true,
       questions: [],
       createdBy: state.user.uid,
@@ -5617,6 +5803,10 @@ async function renderAdminExams(container, selectedExamId = null) {
                 <label class="form-label">مكافأة نقاط XP القصوى</label>
                 <input name="xpReward" type="number" min="0" class="form-control" value="${esc(ex.xpReward !== undefined && ex.xpReward !== null ? ex.xpReward : 80)}" />
               </div>
+              <div class="form-group">
+                <label class="form-label">❤️ قلوب وضع المذاكرة (0 = بدون قلوب)</label>
+                <input name="studyHearts" type="number" min="0" max="10" class="form-control" value="${esc(getStudyHearts(ex))}" />
+              </div>
             </div>
             <div class="modal-footer">
               <button type="submit" class="btn btn-primary">${esc(t("save"))}</button>
@@ -5634,7 +5824,8 @@ async function renderAdminExams(container, selectedExamId = null) {
               titleAr: d.titleAr.trim(),
               titleEn: d.titleAr.trim(),
               durationMinutes: Number(d.durationMinutes || 0),
-              xpReward: Math.max(0, Number(d.xpReward ?? 80))
+              xpReward: Math.max(0, Number(d.xpReward ?? 80)),
+              studyHearts: getStudyHearts({ studyHearts: d.studyHearts })
             });
             close();
             toast(t("save"), "success");
@@ -6002,6 +6193,277 @@ async function renderAdminExams(container, selectedExamId = null) {
   });
 }
 
+/* =========================================================
+   Encouragements — رسائل تشجيع من الإدارة لكل طالب
+   ========================================================= */
+const ENC_TEMPLATES = [
+  "يا {name}، شايفين مجهودك وفخورين بيك. كمّل، إحنا معاك خطوة بخطوة 💚",
+  "{name}، كل محاضرة بتخلّصها بتقرّبك من حلمك تبقى دكتور بيطري شاطر 🐾",
+  "مفيش حد بيوصل لوحده يا {name} — والأخلّاء كلهم وراك. ذاكر وانت مطمّن 🤍",
+  "الاستمرارية أهم من الحماس يا {name}. ولو تعبت، خد استراحة وارجع أقوى 💪",
+  "اسمك على لائحة الشرف قريب يا {name} — حاسين إنك هتوصل 🏆"
+];
+const ENC_EMOJIS = ["💚", "🌟", "💪", "🔥", "🐾", "🏆", "📚", "🤍"];
+
+let unsubInbox = null;
+let inboxUid = null;
+state.inbox = [];
+
+const firstNameOf = (full) => String(full || "").trim().split(/\s+/)[0] || "يا دكتور";
+const unreadCount = () => state.inbox.filter((m) => !m.isRead).length;
+
+function startInboxListener() {
+  if (!state.user || !isApproved()) { stopInboxListener(); return; }
+  if (inboxUid === state.user.uid && unsubInbox) return;
+  stopInboxListener();
+  inboxUid = state.user.uid;
+  unsubInbox = onSnapshot(
+    query(collection(db, "encouragements"), where("toUid", "==", inboxUid)),
+    (snap) => {
+      state.inbox = snap.docs.map((d) => ({ id: d.id, ...d.data() })).sort((a, b) => toMillis(b.createdAt) - toMillis(a.createdAt));
+      updateInboxBadge();
+      maybeShowInboxPopup();
+    },
+    () => { state.inbox = []; updateInboxBadge(); }
+  );
+}
+
+function stopInboxListener() {
+  if (unsubInbox) { unsubInbox(); unsubInbox = null; }
+  inboxUid = null;
+  state.inbox = [];
+}
+
+function updateInboxBadge() {
+  const n = unreadCount();
+  document.querySelectorAll("[data-inbox-badge]").forEach((el) => {
+    el.textContent = n > 9 ? "9+" : String(n);
+    el.classList.toggle("hidden", n === 0);
+  });
+  document.querySelectorAll("[data-inbox-btn]").forEach((b) => b.classList.toggle("has-unread", n > 0));
+}
+
+function markEncouragementsRead(ids) {
+  ids.forEach((id) => {
+    updateDoc(doc(db, "encouragements", id), { isRead: true, readAt: serverTimestamp() }).catch(() => null);
+  });
+}
+
+function maybeShowInboxPopup() {
+  if (!state.user || !isApproved() || !state.inbox.length) return;
+  if (document.getElementById("m-backdrop")) return;
+  const hash = window.location.hash;
+  if (hash.startsWith("#/exams/") && hash !== "#/exams/history") return; // متقاطعش الطالب وهو بيحل
+  let shown;
+  try { shown = new Set(JSON.parse(sessionStorage.getItem("akhilla_enc_shown") || "[]")); } catch { shown = new Set(); }
+  const fresh = state.inbox.find((m) => !m.isRead && !shown.has(m.id));
+  if (!fresh) return;
+  shown.add(fresh.id);
+  try { sessionStorage.setItem("akhilla_enc_shown", JSON.stringify([...shown])); } catch { /* ignore */ }
+  showEncouragementModal(fresh);
+}
+
+function showEncouragementModal(msg) {
+  markEncouragementsRead([msg.id]);
+  playStudySound("win");
+  const others = state.inbox.filter((m) => m.id !== msg.id && !m.isRead).length;
+  openModal({
+    title: "رسالة ليك من فريق الأخلّاء",
+    panelClass: "levelup-panel encourage-panel",
+    bodyHtml: `<div class="encourage-card">
+      <div class="mascot-bob">${mascot("cheer", 118)}</div>
+      <div class="encourage-emoji">${esc(msg.emoji || "💚")}</div>
+      <p class="encourage-text" dir="auto">${esc(msg.message || "")}</p>
+      <span class="text-xs text-muted">— ${esc(msg.fromName || "إدارة الأخلّاء")}</span>
+      <div class="stack mt-4">
+        <button type="button" class="btn btn-primary btn-block" id="enc-thanks">شكرًا، يلا نذاكر 💪</button>
+        ${others > 0 ? `<button type="button" class="btn btn-outline btn-block" id="enc-more">شوف الرسائل التانية (${others})</button>` : ""}
+      </div></div>`,
+    onMount: (close) => {
+      launchConfetti(60, 1800);
+      document.getElementById("enc-thanks").onclick = close;
+      document.getElementById("enc-more")?.addEventListener("click", () => { close(); openInboxModal(); });
+    }
+  });
+}
+
+function openInboxModal() {
+  const items = state.inbox.slice(0, 30);
+  const unreadIds = items.filter((m) => !m.isRead).map((m) => m.id);
+  openModal({
+    title: "رسائل التشجيع",
+    panelClass: "encourage-panel",
+    bodyHtml: items.length === 0
+      ? `<div class="empty-state"><div class="mascot-bob mb-3">${mascot("happy", 96)}</div><p>مفيش رسائل لسه — بس إحنا بنراقب مجهودك 👀</p></div>`
+      : `<div class="inbox-list">${items.map((m) => `
+          <article class="inbox-item ${m.isRead ? "" : "unread"}">
+            <div class="inbox-item-emoji">${esc(m.emoji || "💚")}</div>
+            <div class="inbox-item-body">
+              <p dir="auto">${esc(m.message || "")}</p>
+              <span class="text-xs text-muted">${esc(m.fromName || "إدارة الأخلّاء")} • ${fmtDate(m.createdAt)}</span>
+            </div>
+            ${m.isRead ? "" : `<span class="inbox-new">جديدة</span>`}
+          </article>`).join("")}</div>`,
+    onMount: () => { if (unreadIds.length) markEncouragementsRead(unreadIds); }
+  });
+}
+
+async function renderAdminEncouragements(container) {
+  if (!hasPerm("announcements.manage")) {
+    container.innerHTML = `<div class="empty-state">ليس لديك صلاحية إرسال رسائل التشجيع.</div>`;
+    return;
+  }
+  const [usersSnap, yearsSnap, encSnap] = await Promise.all([
+    getDocs(collection(db, "users")).catch(() => ({ docs: [] })),
+    getDocs(collection(db, "academicYears")).catch(() => ({ docs: [] })),
+    getDocs(query(collection(db, "encouragements"), orderBy("createdAt", "desc"), limit(400))).catch(() => ({ docs: [] }))
+  ]);
+  const users = usersSnap.docs.map((d) => ({ id: d.id, ...d.data() })).filter((u) => u.accountStatus === "approved");
+  const students = users.filter((u) => u.role === "student");
+  const years = sortByOrder(yearsSnap.docs.map((d) => ({ id: d.id, ...d.data() })).filter((y) => y.isActive !== false));
+  const history = new Map();
+  encSnap.docs.forEach((d) => {
+    const m = d.data();
+    const key = m.batchId || d.id;
+    const g = history.get(key) || { batchId: key, rawMessage: m.rawMessage || m.message, emoji: m.emoji, targetLabel: m.targetLabel || "", createdAt: m.createdAt, total: 0, read: 0 };
+    g.total++; if (m.isRead) g.read++;
+    history.set(key, g);
+  });
+
+  let emoji = ENC_EMOJIS[0];
+
+  container.innerHTML = `
+    <div class="page-header"><div>
+      <h1 class="page-title">${ico("heart")} رسائل التشجيع</h1>
+      <p class="page-subtitle">ابعت رسالة شخصية لكل طالب — بتظهرله في الأيقونة اللي فوق وبتفتحله أول ما يدخل.</p>
+    </div></div>
+    <div class="dashboard-split">
+      <form id="enc-form" class="card">
+        <div class="form-group"><label class="form-label">مين هيستلم؟</label>
+          <select name="target" class="form-control" id="enc-target">
+            <option value="all">كل الطلاب المعتمدين</option>
+            <option value="year">طلاب فرقة معينة</option>
+            <option value="top10">أعلى 10 في لائحة الشرف</option>
+            <option value="inactive">اللي غايبين من 7 أيام أو أكتر</option>
+            <option value="one">طالب واحد</option>
+          </select></div>
+        <div class="form-group hidden" id="enc-year-wrap"><label class="form-label">الفرقة</label>
+          <select name="yearId" class="form-control">${years.map((y) => `<option value="${esc(y.id)}">${esc(pick(y, "name") || y.id)}</option>`).join("")}</select></div>
+        <div class="form-group hidden" id="enc-one-wrap"><label class="form-label">الطالب</label>
+          <select name="uid" class="form-control">${users.sort((a, b) => String(a.fullName).localeCompare(String(b.fullName), "ar")).map((u) => `<option value="${esc(u.id)}">${esc(u.fullName || u.email || u.id)}</option>`).join("")}</select></div>
+        <div class="form-group"><label class="form-label">اختار إيموجي</label>
+          <div class="enc-chips" id="enc-emojis">${ENC_EMOJIS.map((e, i) => `<button type="button" class="enc-chip ${i === 0 ? "active" : ""}" data-emoji="${e}">${e}</button>`).join("")}</div></div>
+        <div class="form-group"><label class="form-label">الرسالة <span class="text-xs text-muted">(اكتب {name} وهتتبدل باسم الطالب)</span></label>
+          <textarea name="message" id="enc-msg" class="form-control" maxlength="400" required placeholder="مثال: يا {name}، فخورين بيك ومجهودك باين 💚"></textarea>
+          <div class="text-xs text-muted mt-1"><span id="enc-count">0</span>/400</div></div>
+        <div class="form-group"><label class="form-label">أو استخدم رسالة جاهزة</label>
+          <div class="stack" style="gap:6px;">${ENC_TEMPLATES.map((tpl, i) => `<button type="button" class="enc-template" data-tpl="${i}" dir="auto">${esc(tpl)}</button>`).join("")}</div></div>
+        <button type="submit" class="btn btn-primary btn-block" id="enc-send">${ico("heart", "ico-sm")} <span id="enc-send-label">ابعت الرسالة</span></button>
+      </form>
+      <div class="stack">
+        <div class="card enc-preview-card"><div class="card-header"><h2 class="card-title">معاينة</h2><span class="badge badge-info" id="enc-recipients">0 مستلم</span></div>
+          <div class="encourage-card enc-preview"><div class="encourage-emoji" id="enc-prev-emoji">${emoji}</div><p class="encourage-text" id="enc-prev-text" dir="auto">اكتب رسالتك وهتظهر هنا…</p><span class="text-xs text-muted">— ${esc(state.profile?.fullName || "إدارة الأخلّاء")}</span></div></div>
+        <div class="card"><div class="card-header"><h2 class="card-title">آخر الرسائل المبعوتة</h2></div>
+          ${history.size === 0 ? `<div class="empty-state text-sm">لسه مبعتّش رسائل.</div>` : `<div class="stack">${[...history.values()].slice(0, 12).map((g) => `
+            <div class="resource-item"><div style="min-width:0;"><strong dir="auto">${esc(g.emoji || "💚")} ${esc(String(g.rawMessage || "").slice(0, 90))}</strong>
+              <p class="text-xs text-muted">${esc(g.targetLabel)} • ${fmtDate(g.createdAt)} • اتفتحت ${g.read}/${g.total}</p></div>
+              <button type="button" class="btn btn-danger btn-sm" data-del-enc="${esc(g.batchId)}">${esc(t("delete"))}</button></div>`).join("")}</div>`}
+        </div>
+      </div>
+    </div>`;
+
+  const form = container.querySelector("#enc-form");
+  const targetSel = container.querySelector("#enc-target");
+  const msgEl = container.querySelector("#enc-msg");
+
+  function targetInfo() {
+    const d = Object.fromEntries(new FormData(form));
+    let list = [], label = "";
+    if (d.target === "all") { list = students; label = "كل الطلاب"; }
+    else if (d.target === "year") { list = students.filter((u) => u.academicYearId === d.yearId); label = `فرقة: ${pick(years.find((y) => y.id === d.yearId) || {}, "name") || ""}`; }
+    else if (d.target === "top10") { list = [...students].sort((a, b) => Number(b.stats?.xp || 0) - Number(a.stats?.xp || 0)).slice(0, 10); label = "أعلى 10 XP"; }
+    else if (d.target === "inactive") {
+      const cutoff = Date.now() - 7 * 86400000;
+      list = students.filter((u) => { const last = toMillis(u.stats?.lastActivityAt); return !last || last < cutoff; });
+      label = "غايبين 7 أيام+";
+    } else { const u = users.find((x) => x.id === d.uid); list = u ? [u] : []; label = u ? `طالب: ${u.fullName || u.email}` : ""; }
+    return { list, label };
+  }
+
+  function refreshPreview() {
+    const { list } = targetInfo();
+    container.querySelector("#enc-recipients").textContent = `${list.length} مستلم`;
+    const sample = firstNameOf(list[0]?.fullName || "أحمد");
+    const txt = msgEl.value.trim().replace(/\{name\}/g, sample);
+    container.querySelector("#enc-prev-text").textContent = txt || "اكتب رسالتك وهتظهر هنا…";
+    container.querySelector("#enc-prev-emoji").textContent = emoji;
+    container.querySelector("#enc-count").textContent = String(msgEl.value.length);
+    container.querySelector("#enc-send-label").textContent = list.length ? `ابعت لـ ${list.length}` : "ابعت الرسالة";
+  }
+
+  targetSel.onchange = () => {
+    container.querySelector("#enc-year-wrap").classList.toggle("hidden", targetSel.value !== "year");
+    container.querySelector("#enc-one-wrap").classList.toggle("hidden", targetSel.value !== "one");
+    refreshPreview();
+  };
+  form.querySelectorAll("select").forEach((s) => s.addEventListener("change", refreshPreview));
+  msgEl.addEventListener("input", refreshPreview);
+  container.querySelectorAll("[data-emoji]").forEach((b) => b.onclick = () => {
+    emoji = b.dataset.emoji;
+    container.querySelectorAll("[data-emoji]").forEach((x) => x.classList.toggle("active", x === b));
+    refreshPreview();
+  });
+  container.querySelectorAll("[data-tpl]").forEach((b) => b.onclick = () => { msgEl.value = ENC_TEMPLATES[Number(b.dataset.tpl)]; refreshPreview(); msgEl.focus(); });
+  refreshPreview();
+
+  form.onsubmit = async (e) => {
+    e.preventDefault();
+    const raw = msgEl.value.trim();
+    const { list, label } = targetInfo();
+    if (!raw) return;
+    if (list.length === 0) { toast("مفيش مستلمين مطابقين للاختيار ده", "warning"); return; }
+    if (!window.confirm(`هتبعت الرسالة دي لـ ${list.length} مستخدم. تكمّل؟`)) return;
+    const btn = container.querySelector("#enc-send");
+    btn.disabled = true;
+    const batchId = `b_${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`;
+    try {
+      for (let i = 0; i < list.length; i += 400) {
+        const wb = writeBatch(db);
+        list.slice(i, i + 400).forEach((u) => {
+          wb.set(doc(collection(db, "encouragements")), {
+            toUid: u.id, toName: u.fullName || "",
+            message: raw.replace(/\{name\}/g, firstNameOf(u.fullName)),
+            rawMessage: raw, emoji, batchId, targetLabel: label,
+            fromUid: state.user.uid, fromName: state.profile?.fullName || "إدارة الأخلّاء",
+            isRead: false, createdAt: serverTimestamp()
+          });
+        });
+        await wb.commit();
+      }
+      await logAudit("encouragement.send", "encouragement", batchId, { count: list.length, target: label });
+      toast(`تم إرسال الرسالة إلى ${list.length} مستخدم 💚`, "success");
+      renderAdminEncouragements(container);
+    } catch (err) {
+      toast(mapError(err), "error");
+      btn.disabled = false;
+    }
+  };
+
+  container.querySelectorAll("[data-del-enc]").forEach((b) => b.onclick = async () => {
+    if (!window.confirm("حذف الرسالة دي من عند كل المستلمين؟")) return;
+    b.disabled = true;
+    try {
+      const snap = await getDocs(query(collection(db, "encouragements"), where("batchId", "==", b.dataset.delEnc)));
+      for (let i = 0; i < snap.docs.length; i += 400) {
+        const wb = writeBatch(db);
+        snap.docs.slice(i, i + 400).forEach((d) => wb.delete(d.ref));
+        await wb.commit();
+      }
+      renderAdminEncouragements(container);
+    } catch (err) { toast(mapError(err), "error"); b.disabled = false; }
+  });
+}
+
 async function renderAdminAnnouncements(container) {
   const snap = await getDocs(collection(db, "announcements")).catch(() => ({ docs: [] }));
   const items = snap.docs.map((d) => ({ id: d.id, ...d.data() })).sort((a, b) => toMillis(b.publishedAt) - toMillis(a.publishedAt));
@@ -6109,10 +6571,12 @@ function renderRoute() {
   else if (path === "/admin/academic") renderAppShell(root, path, renderAdminAcademic);
   else if (path === "/admin/exams") renderAppShell(root, path, renderAdminExams);
   else if (path === "/admin/announcements") renderAppShell(root, path, renderAdminAnnouncements);
+  else if (path === "/admin/encouragements") renderAppShell(root, path, renderAdminEncouragements);
   else if (path === "/admin/audit-logs") renderAppShell(root, path, renderAdminAudit);
   else renderAppShell(root, path, (c) => { c.innerHTML = `<div class="empty-state">${esc(t("comingSoon"))}</div>`; });
 
   window.scrollTo(0, 0);
+  setTimeout(maybeShowInboxPopup, 600);
 }
 
 applyTheme(state.theme);
@@ -6128,6 +6592,7 @@ document.addEventListener("click", (e) => {
 onAuthStateChanged(auth, (user) => {
   if (unsubProfile) { unsubProfile(); unsubProfile = null; }
   if (!user) {
+    stopInboxListener();
     state.authReady = true; state.user = null; state.profile = null;
     maybeHideSplash();
     if (!registrationInProgress) renderRoute();
@@ -6137,6 +6602,7 @@ onAuthStateChanged(auth, (user) => {
   let lastAccessKey = null;
   unsubProfile = onSnapshot(doc(db, "users", user.uid), (snap) => {
     state.profile = snap.exists() ? { id: snap.id, ...snap.data() } : null;
+    if (isApproved()) startInboxListener(); else stopInboxListener();
     if (state.profile?.preferences?.theme) applyTheme(state.profile.preferences.theme);
     if (state.profile?.preferences?.lang) applyLang(state.profile.preferences.lang);
     state.authReady = true;

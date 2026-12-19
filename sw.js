@@ -1,8 +1,8 @@
-const CACHE_NAME = "akhilla-pwa-v21";
+const CACHE_NAME = "akhilla-pwa-v25";
 const STATIC_ASSETS = [
   "./",
   "./index.html",
-  "./styles.css?v=20270108",
+  "./styles.css?v=20270112",
   "./app.js",
   "./exam-engine.js",
   "./manifest.json?v=20261216b",
