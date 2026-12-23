@@ -9,10 +9,24 @@ export const QUESTION_TYPES = {
   tf: { ar: "صح وغلط", en: "True / False", shortAr: "صح/غلط", badge: "badge-info" },
   term: { ar: "مصطلح علمي / أكمل", en: "Scientific Term", shortAr: "مصطلح", badge: "badge-gold" },
   essay: { ar: "سؤال مقالي", en: "Essay", shortAr: "مقالي", badge: "badge-warning" },
+  match: { ar: "توصيل بين عمودين", en: "Matching", shortAr: "توصيل", badge: "badge-indigo" },
+  labeling: { ar: "بيانات على رسمة", en: "Labeling", shortAr: "رسمة", badge: "badge-info" },
+  drawing: { ar: "رسم صريح", en: "Drawing", shortAr: "رسم", badge: "badge-warning" },
+  location: { ar: "مكان التركيب", en: "Where We Find", shortAr: "مكان", badge: "badge-gold" },
+  table: { ar: "مقارنة / جدول", en: "Table", shortAr: "جدول", badge: "badge-success" },
   passage: { ar: "قطعة قراءة بأسئلة", en: "Reading Passage", shortAr: "قطعة", badge: "badge-success" }
 };
 
-export const SUB_QUESTION_TYPES = ["mcq", "tf", "term", "essay"];
+export const SUB_FORMATS = {
+  "": { ar: "عادي", en: "Standard" },
+  case: { ar: "حالة إكلينيكية (Case)", en: "Case-based" },
+  structured: { ar: "مقالي بخانات محددة", en: "Structured Fields" },
+  enumerate: { ar: "تعداد مباشر", en: "Enumerate" },
+  compare: { ar: "مقارنة مباشرة", en: "Compare" },
+  complete: { ar: "أكمل الفراغ", en: "Complete" }
+};
+
+export const SUB_QUESTION_TYPES = ["mcq", "tf", "term", "essay", "match", "labeling", "location", "table", "drawing"];
 
 const OPTION_LETTER_MAP = {
   a: 0, "أ": 0, "ا": 0, "إ": 0, "آ": 0,
@@ -63,7 +77,12 @@ export function normalizeTypeAlias(rawType) {
   if (["tf", "t/f", "true_false", "true-false", "true/false", "boolean", "bool", "صح وغلط", "صح/غلط", "صح أم خطأ"].includes(t)) return "tf";
   if (["term", "scientific_term", "scientific-term", "terminology", "complete", "fill", "blank", "مصطلح", "مصطلح علمي", "أكمل"].includes(t)) return "term";
   if (["essay", "short_answer", "short-answer", "open", "written", "descriptive", "مقالي", "سؤال مقالي"].includes(t)) return "essay";
-  if (["passage", "reading", "comprehension", "reading_comprehension", "case", "قطعة", "قطعة قراءة"].includes(t)) return "passage";
+  if (["passage", "reading", "comprehension", "reading_comprehension", "قطعة", "قطعة قراءة"].includes(t)) return "passage";
+  if (["match", "matching", "توصيل", "وصل", "توصيل بين عمودين"].includes(t)) return "match";
+  if (["labeling", "label", "diagram_label", "تسمية", "بيانات", "بيانات رسمة", "إكمال بيانات"].includes(t)) return "labeling";
+  if (["drawing", "draw", "sketch", "رسم", "ارسم", "رسم صريح"].includes(t)) return "drawing";
+  if (["location", "where", "where_find", "where_we_find", "site", "مكان", "مكان التركيب", "أين يوجد"].includes(t)) return "location";
+  if (["table", "compare_table", "grid", "جدول", "مقارنة بجدول", "تعداد بجدول"].includes(t)) return "table";
   return null;
 }
 
@@ -226,14 +245,114 @@ export function normalizeQuestion(raw, { allowPassage = true } = {}) {
       extras = [...parts.slice(1), ...extras];
     }
     const dedupExtras = [...new Set(extras)].filter((x) => x.toLowerCase() !== primary.toLowerCase());
+    const subFormat = SUB_FORMATS[src.subFormat] ? src.subFormat : "";
     return {
       type: "term",
       q: prompt,
       imageUrl,
       answer: primary,
       acceptedAnswers: dedupExtras,
+      subFormat,
       caseSensitive: Boolean(src.caseSensitive),
       fuzzyMatch: src.fuzzyMatch !== false,
+      points,
+      explanation
+    };
+  }
+
+  if (type === "match") {
+    const rawPairs = Array.isArray(src.pairs) ? src.pairs : [];
+    const pairs = rawPairs.length > 0
+      ? rawPairs.map((p) => ({
+          left: String(p?.left ?? p?.a ?? p?.term ?? "").trim(),
+          right: String(p?.right ?? p?.b ?? p?.match ?? "").trim()
+        })).filter((p) => p.left || p.right)
+      : [{ left: "", right: "" }, { left: "", right: "" }];
+    return {
+      type: "match",
+      q: prompt || "وصّل بين العمود (أ) وما يناسبه من العمود (ب):",
+      imageUrl,
+      pairs: pairs.length > 0 ? pairs : [{ left: "", right: "" }, { left: "", right: "" }],
+      points,
+      explanation
+    };
+  }
+
+  if (type === "labeling") {
+    const rawLabels = Array.isArray(src.labels) ? src.labels : [];
+    const labels = rawLabels.length > 0
+      ? rawLabels.map((l, i) => ({
+          num: String(l?.num ?? l?.key ?? (i + 1)).trim(),
+          hint: String(l?.hint ?? "").trim(),
+          answer: String(l?.answer ?? "").trim(),
+          acceptedAnswers: splitDelimitedList(l?.acceptedAnswers || l?.alternatives)
+        }))
+      : [{ num: "1", hint: "", answer: "", acceptedAnswers: [] }, { num: "2", hint: "", answer: "", acceptedAnswers: [] }];
+    return {
+      type: "labeling",
+      q: prompt || "أكمل البيانات المشار إليها بالأرقام على الرسمة:",
+      imageUrl,
+      labels,
+      points,
+      explanation
+    };
+  }
+
+  if (type === "drawing") {
+    const modelImageUrl = sanitizeSafeUrl(src.modelImageUrl || src.answerImageUrl || src.modelImage);
+    return {
+      type: "drawing",
+      q: prompt,
+      imageUrl,
+      answer: String(src.modelAnswer ?? src.answer ?? "").trim(),
+      modelImageUrl,
+      allowCanvas: src.allowCanvas !== false,
+      allowUpload: src.allowUpload !== false,
+      points,
+      explanation
+    };
+  }
+
+  if (type === "location") {
+    const rawItems = Array.isArray(src.items) ? src.items : [];
+    const items = rawItems.length > 0
+      ? rawItems.map((it) => ({
+          structure: String(it?.structure ?? it?.term ?? it?.name ?? "").trim(),
+          answer: String(it?.answer ?? it?.location ?? "").trim(),
+          acceptedAnswers: splitDelimitedList(it?.acceptedAnswers || it?.alternatives)
+        }))
+      : [{ structure: "", answer: "", acceptedAnswers: [] }, { structure: "", answer: "", acceptedAnswers: [] }];
+    return {
+      type: "location",
+      q: prompt || "حدد مكان تواجد كل تركيب من التراكيب التالية (Where we can find):",
+      imageUrl,
+      items,
+      points,
+      explanation
+    };
+  }
+
+  if (type === "table") {
+    const rawCols = Array.isArray(src.columns) ? src.columns.map((c) => String(c ?? "").trim()).filter(Boolean) : [];
+    const columns = rawCols.length >= 2 ? rawCols : ["وجه المقارنة", "العنصر الأول", "العنصر الثاني"];
+    const rawRows = Array.isArray(src.rows) ? src.rows : [];
+    const rows = rawRows.length > 0
+      ? rawRows.map((r) => {
+          const cells = Array.isArray(r?.cells) ? r.cells : Array.isArray(r) ? r : [];
+          const padded = columns.map((_, ci) => String(cells[ci] ?? "").trim());
+          const givenFirst = r?.givenFirst !== undefined ? Boolean(r.givenFirst) : true;
+          return { cells: padded, givenFirst };
+        })
+      : [
+          { cells: columns.map(() => ""), givenFirst: true },
+          { cells: columns.map(() => ""), givenFirst: true }
+        ];
+    return {
+      type: "table",
+      q: prompt || "أكمل الجدول التالي:",
+      imageUrl,
+      columns,
+      rows,
       points,
       explanation
     };
@@ -247,6 +366,10 @@ export function normalizeQuestion(raw, { allowPassage = true } = {}) {
     const gradingMode = src.gradingMode === "self" || src.gradingMode === "auto" || src.gradingMode === "keywords" || src.gradingMode === "ai"
       ? src.gradingMode
       : "ai";
+    const subFormat = SUB_FORMATS[src.subFormat] ? src.subFormat : "";
+    const fields = Array.isArray(src.fields)
+      ? src.fields.map((f) => String(f ?? "").trim()).filter(Boolean)
+      : splitDelimitedList(src.fields, /[,،\|\n]/);
 
     return {
       type: "essay",
@@ -254,6 +377,8 @@ export function normalizeQuestion(raw, { allowPassage = true } = {}) {
       imageUrl,
       answer: modelAnswer,
       keywords,
+      subFormat,
+      fields,
       gradingMode,
       points,
       explanation
@@ -293,7 +418,7 @@ export function cleanQuestionForStorage(q) {
 
 export function getExamStats(exam) {
   const rawList = Array.isArray(exam?.questions) ? exam.questions : [];
-  const byType = { mcq: 0, tf: 0, term: 0, essay: 0, passage: 0 };
+  const byType = { mcq: 0, tf: 0, term: 0, essay: 0, match: 0, labeling: 0, drawing: 0, location: 0, table: 0, passage: 0 };
   let itemCount = 0;
   let totalPoints = 0;
 
@@ -390,9 +515,23 @@ export const DEFAULT_AI_CONFIG = {
 
 export function canAiGradeEssay(q) {
   if (!q || q.gradingMode === "self") return false;
+  if (q.type === "drawing") return false;
   const hasModel = String(q.answer || "").trim().length > 0;
   const hasKeywords = Array.isArray(q.keywords) && q.keywords.some((k) => String(k || "").trim());
-  return hasModel || hasKeywords;
+  const hasTableRows = q.type === "table" && Array.isArray(q.rows) && q.rows.length > 0;
+  return hasModel || hasKeywords || hasTableRows;
+}
+
+function serializeStudentAnswerForAi(val) {
+  if (val === null || val === undefined) return "";
+  if (typeof val === "object" && !Array.isArray(val)) {
+    return Object.entries(val)
+      .map(([k, v]) => `${k}: ${String(v ?? "").trim()}`)
+      .filter((line) => !line.endsWith(": "))
+      .join("\n")
+      .trim();
+  }
+  return String(val).trim();
 }
 
 export function buildEssayGradingPrompt(items, { strictness = "balanced", subjectName = "", examTitle = "" } = {}) {
@@ -409,7 +548,7 @@ export function buildEssayGradingPrompt(items, { strictness = "balanced", subjec
     modelAnswer: String(it.modelAnswer || ""),
     keywords: Array.isArray(it.keywords) ? it.keywords : [],
     passageContext: it.passageContext ? String(it.passageContext).slice(0, 1800) : "",
-    studentAnswer: String(it.studentAnswer || "")
+    studentAnswer: serializeStudentAnswerForAi(it.studentAnswer)
   }));
 
   const subjectLine = subjectName ? `Subject / Course: ${subjectName}` : "Subject / Course: Veterinary Medicine & English University Exam";
@@ -578,8 +717,93 @@ export function gradeSingleQuestion(rawQ, userAnswer, selfRating = null, aiGrade
     };
   }
 
-  // Essay
-  const rawUser = String(userAnswer ?? "").trim();
+  if (q.type === "match") {
+    const pairs = Array.isArray(q.pairs) ? q.pairs : [];
+    const ansObj = userAnswer && typeof userAnswer === "object" && !Array.isArray(userAnswer) ? userAnswer : {};
+    const anyAnswered = pairs.some((_, i) => ansObj[i] !== undefined && ansObj[i] !== null && ansObj[i] !== "");
+    if (!anyAnswered) {
+      return { status: "unanswered", earnedPoints: 0, maxPoints, matchedKeywords: [], missedKeywords: [], suggestedSelfRatio: null, feedbackNote: "", pairResults: [] };
+    }
+    let hits = 0;
+    const pairResults = pairs.map((p, i) => {
+      const picked = ansObj[i];
+      const ok = picked !== undefined && picked !== null && String(picked) === String(p.right);
+      if (ok) hits++;
+      return { idx: i, left: p.left, expected: p.right, picked: picked ?? "", ok };
+    });
+    const ratio = pairs.length > 0 ? hits / pairs.length : 0;
+    const earnedPoints = Math.round(maxPoints * ratio * 2) / 2;
+    const status = hits === pairs.length ? "correct" : hits > 0 ? "partial" : "wrong";
+    return { status, earnedPoints, maxPoints, matchedKeywords: [], missedKeywords: [], suggestedSelfRatio: null, feedbackNote: `${hits} / ${pairs.length} توصيلات صحيحة`, pairResults };
+  }
+
+  if (q.type === "labeling" || q.type === "location") {
+    const list = q.type === "labeling" ? (q.labels || []) : (q.items || []);
+    const ansObj = userAnswer && typeof userAnswer === "object" && !Array.isArray(userAnswer) ? userAnswer : {};
+    const anyAnswered = list.some((_, i) => String(ansObj[i] ?? "").trim().length > 0);
+    if (!anyAnswered) {
+      return { status: "unanswered", earnedPoints: 0, maxPoints, matchedKeywords: [], missedKeywords: [], suggestedSelfRatio: null, feedbackNote: "", itemResults: [] };
+    }
+    let hits = 0;
+    const itemResults = list.map((it, i) => {
+      const rawU = String(ansObj[i] ?? "").trim();
+      const targets = [it.answer, ...(it.acceptedAnswers || [])].map((x) => normalizeArabicAndText(x)).filter(Boolean);
+      const normU = normalizeArabicAndText(rawU);
+      let ok = false;
+      if (rawU && targets.length > 0) {
+        ok = targets.some((t) => {
+          if (normU === t) return true;
+          if (t.length >= 6 && levenshtein(normU, t) <= (t.length >= 12 ? 2 : 1)) return true;
+          if (q.type === "location" && (normU.includes(t) || (t.length >= 4 && t.includes(normU) && normU.length >= 4))) return true;
+          return false;
+        });
+      }
+      if (ok) hits++;
+      return { idx: i, prompt: q.type === "labeling" ? (it.num || String(i + 1)) : it.structure, expected: it.answer, picked: rawU, ok };
+    });
+    const ratio = list.length > 0 ? hits / list.length : 0;
+    const earnedPoints = Math.round(maxPoints * ratio * 2) / 2;
+    const status = hits === list.length ? "correct" : hits > 0 ? "partial" : "wrong";
+    return { status, earnedPoints, maxPoints, matchedKeywords: [], missedKeywords: [], suggestedSelfRatio: ratio, feedbackNote: `${hits} / ${list.length} إجابات صحيحة`, itemResults };
+  }
+
+  if (q.type === "drawing") {
+    const hasDrawing = Boolean(userAnswer && (typeof userAnswer === "string" ? userAnswer.trim() : userAnswer.dataUrl || userAnswer.note));
+    if (!hasDrawing) {
+      return { status: "unanswered", earnedPoints: 0, maxPoints, matchedKeywords: [], missedKeywords: [], suggestedSelfRatio: 0, feedbackNote: "" };
+    }
+    if (selfRating !== null && selfRating !== undefined && Number.isFinite(Number(selfRating))) {
+      const r = Math.min(1, Math.max(0, Number(selfRating)));
+      const earnedPoints = Math.round(maxPoints * r * 2) / 2;
+      const status = r >= 0.75 ? "correct" : r > 0 ? "partial" : "wrong";
+      return { status, earnedPoints, maxPoints, matchedKeywords: [], missedKeywords: [], suggestedSelfRatio: r, feedbackNote: "تقييم ذاتي للرسمة" };
+    }
+    return { status: "needs_self_review", earnedPoints: 0, maxPoints, matchedKeywords: [], missedKeywords: [], suggestedSelfRatio: 1, feedbackNote: "قارن رسمتك بالرسمة النموذجية وقيّم نفسك" };
+  }
+
+  if (q.type === "table") {
+    const rows = Array.isArray(q.rows) ? q.rows : [];
+    const ansObj = userAnswer && typeof userAnswer === "object" && !Array.isArray(userAnswer) ? userAnswer : {};
+    const anyAnswered = Object.values(ansObj).some((v) => String(v ?? "").trim().length > 0);
+    if (!anyAnswered) {
+      return { status: "unanswered", earnedPoints: 0, maxPoints, matchedKeywords: [], missedKeywords: [], suggestedSelfRatio: 0, feedbackNote: "" };
+    }
+    if (selfRating !== null && selfRating !== undefined && Number.isFinite(Number(selfRating))) {
+      const r = Math.min(1, Math.max(0, Number(selfRating)));
+      const earnedPoints = Math.round(maxPoints * r * 2) / 2;
+      const status = r >= 0.75 ? "correct" : r > 0 ? "partial" : "wrong";
+      return { status, earnedPoints, maxPoints, matchedKeywords: [], missedKeywords: [], suggestedSelfRatio: r, feedbackNote: "تقييم ذاتي للجدول" };
+    }
+    return { status: "needs_self_review", earnedPoints: 0, maxPoints, matchedKeywords: [], missedKeywords: [], suggestedSelfRatio: 0.5, feedbackNote: "قارن جدولك بالجدول النموذجي وقيّم نفسك" };
+  }
+
+  // Essay (supports both plain text and structured fields object)
+  let rawUser = "";
+  if (userAnswer && typeof userAnswer === "object" && !Array.isArray(userAnswer)) {
+    rawUser = Object.entries(userAnswer).map(([k, v]) => `${k}: ${String(v ?? "").trim()}`).filter((x) => !x.endsWith(": ")).join("\n").trim();
+  } else {
+    rawUser = String(userAnswer ?? "").trim();
+  }
   if (!rawUser) {
     return { status: "unanswered", earnedPoints: 0, maxPoints, matchedKeywords: [], missedKeywords: [], suggestedSelfRatio: 0, feedbackNote: "", aiFeedback: "", gradedByAi: false, aiModel: "" };
   }
@@ -1564,6 +1788,10 @@ export function parseSmartImport(rawInput) {
         } else {
           if (!n.q) w.push("missing_prompt");
           if ((n.type === "term" || n.type === "essay") && !n.answer) w.push("missing_answer");
+          if (n.type === "match" && !(n.pairs || []).some((p) => p.left && p.right)) w.push("missing_answer");
+          if (n.type === "labeling" && !(n.labels || []).some((l) => l.answer)) w.push("missing_answer");
+          if (n.type === "location" && !(n.items || []).some((it) => it.structure && it.answer)) w.push("missing_answer");
+          if (n.type === "table" && !(n.rows || []).length) w.push("missing_answer");
         }
         n._warnings = w;
         return n;
@@ -1695,10 +1923,55 @@ Keywords: early detection | public health
     },
     {
       type: "essay",
-      q: "Mention the main functions of the rumen.",
-      answer: "Microbial fermentation of cellulose, synthesis of volatile fatty acids (VFAs), and microbial protein production.",
-      keywords: ["fermentation", "volatile fatty acids|VFAs", "microbial protein"],
+      subFormat: "structured",
+      q: "Describe the shoulder joint (Scapulohumeral joint):",
+      fields: ["Type", "Movement", "Bones", "Ligaments"],
+      answer: "Type: Ball and socket synovial joint; Movement: Flexion/extension, slight abduction/adduction; Bones: Scapula (glenoid cavity) & humerus (head); Ligaments: Joint capsule & glenohumeral ligaments.",
+      keywords: ["ball and socket", "glenoid cavity", "humerus", "flexion"],
+      points: 4
+    },
+    {
+      type: "match",
+      q: "Match each structure in Column A with its correct function in Column B:",
+      pairs: [
+        { left: "Nephron", right: "Filtration of blood and urine formation" },
+        { left: "Hepatocyte", right: "Synthesis of bile and detoxification" }
+      ],
       points: 2
+    },
+    {
+      type: "labeling",
+      q: "Label the numbered parts of the diagram:",
+      labels: [
+        { num: "1", answer: "Trachea", hint: "windpipe" },
+        { num: "2", answer: "Bronchus", hint: "airway branch" }
+      ],
+      points: 2
+    },
+    {
+      type: "location",
+      q: "Where can we find each of the following structures?",
+      items: [
+        { structure: "Transitional epithelium", answer: "Urinary bladder" },
+        { structure: "Brunner's glands", answer: "Duodenum (submucosa)" }
+      ],
+      points: 2
+    },
+    {
+      type: "table",
+      q: "Compare between Artery and Vein in a table:",
+      columns: ["Feature", "Artery", "Vein"],
+      rows: [
+        { cells: ["Wall thickness", "Thick muscular wall", "Thin wall"], givenFirst: true },
+        { cells: ["Valves", "Absent", "Present"], givenFirst: true }
+      ],
+      points: 2
+    },
+    {
+      type: "drawing",
+      q: "Draw a labeled diagram of a typical neuron.",
+      answer: "Include cell body (soma), dendrites, nucleus, axon, myelin sheath, and axon terminals.",
+      points: 3
     },
     {
       type: "passage",
@@ -1727,111 +2000,70 @@ term,"The powerhouse organelle of the cell.",,,,,Mitochondria|الميتوكون
 essay,"Why is colostrum vital for newborn calves?",,,,,"Provides passive immunity via maternal antibodies (IgG).","passive immunity,antibodies,IgG","Essential during the first 24 hours"`
 };
 
-export const AI_PROMPT_TEMPLATE = `أنت أداة تحويل شكل فقط (Formatter) ولست مؤلف أسئلة. مهمتك نقل الأسئلة الموجودة في المصدر أدناه إلى الصيغة المطلوبة، بدون أي إضافة من عندك.
+export const AI_PROMPT_TEMPLATE = `أنت أداة تحويل شكل فقط (Formatter) لنظام VETRION للطب البيطري. مهمتك تحويل الأسئلة الموجودة في المصدر أدناه إلى مصفوفة JSON صالحة للاستيراد المباشر بدون أي إضافة أو تأليف.
 
 قواعد صارمة (مخالفتها تُفسد الامتحان):
-1. انقل الأسئلة كما هي: نفس العدد ونفس الترتيب ونفس الصياغة. ممنوع تضيف سؤالًا جديدًا، أو تحذف سؤالًا، أو تدمج سؤالين، أو تعيد صياغة سؤال. مسموح فقط تصحيح خطأ إملائي واضح.
-2. ممنوع تؤلف أي إجابة. الإجابة تُنقل فقط لو مكتوبة في المصدر (أو في مفتاح إجابات منفصل). لو الإجابة غير موجودة: احذف سطر Answer / Term / Model Answer بالكامل ولا تحلّ السؤال بنفسك ولا تكتب مكانه علامات استفهام أو "غير متوفر".
-3. لا تغيّر نوع السؤال: سؤال له اختيارات = [MCQ]، صح/خطأ = [TF]، أكمل/اكتب المصطلح بإجابة قصيرة = [TERM]، وسؤال مقالي أصلًا (علل، اشرح، اذكر، قارن...) = [ESSAY]. ممنوع تحوّل سؤال اختيارات أو صح/خطأ إلى مقالي، وممنوع تخترع سؤالًا مقاليًا.
-4. لا تغيّر ترتيب الاختيارات ولا تضيف أو تحذف اختيارًا. لو الاختيارات ناقصة أو مقطوعة اكتب في نهاية نص السؤال: (غير واضح).
-5. أسئلة الصور والرسومات (مثل: ما اسم الجزء المشار إليه بالسهم / Label the structure): انقل نص السؤال كما هو وأضف في آخره: (سؤال بصورة). لا تخمّن ما في الصورة.
-6. Keywords و Model Answer للمقالي تُنقل فقط من المصدر. لو غير موجودة احذف السطر بالكامل.
-6-ب. Model Answer يُكتب كله في سطر واحد، بدون ترقيم (1. 2. 3.) وبدون أسطر جديدة؛ افصل النقاط بفاصلة منقوطة (؛). الترقيم داخل الإجابة يفسد الاستيراد.
-6-ج. لو الدرجة مكتوبة في المصدر (مثل: 3 marks أو 5 درجات) أضف سطر Points: الرقم. لو غير مكتوبة لا تضف السطر.
-7. الإخراج: الأسئلة بالصيغة فقط. ممنوع أي مقدمة أو خاتمة أو عنوان أو ملاحظة أو شرح أو سؤال متابعة، وممنوع علامات الكود. أول سطر في ردك يجب أن يكون وسم نوع السؤال مثل [MCQ].
-8. قبل الرد راجع داخليًا: عدد الأسئلة في ردك = عدد الأسئلة في المصدر. لو لم يتطابق صحّح قبل الإرسال.
+1. أخرج مصفوفة JSON صالحة فقط تبدأ بـ [ وتنتهي بـ ]. ممنوع أي مقدمة أو شرح أو خاتمة أو علامات \`\`\`.
+2. انقل كل الأسئلة كما هي: نفس العدد والترتيب والصياغة. ممنوع تضيف أو تحذف أو تعيد صياغة سؤال.
+3. ممنوع تؤلف أي إجابة. لو الإجابة غير موجودة في المصدر اتركها نصًا فارغًا "" (أو احذف answer فقط للمقالي).
+4. اختر النوع الأدق لكل سؤال من الأنواع المدعومة في VETRION:
+   - "mcq": اختيار من متعدد (options + answer رقم 0-based)
+   - "tf": صح وغلط (answer: true أو false)
+   - "term": مصطلح علمي أو أكمل (answer + acceptedAnswers اختياري + subFormat: "complete" لأكمل)
+   - "essay": مقالي / شرح / علل / حالة إكلينيكية / تعداد / مقارنة بدون جدول
+     * subFormat اختياري: "case" | "structured" | "enumerate" | "compare" | "complete"
+     * لو السؤال مقالي بخانات محددة مثل (Type, Movement, Bones, Ligaments) استخدم subFormat: "structured" مع مصفوفة fields: ["Type","Movement","Bones","Ligaments"]!
+   - "match": توصيل بين عمودين (pairs: [{ "left": "...", "right": "..." }])
+   - "labeling": إكمال بيانات على رسمة (labels: [{ "num": "1", "answer": "...", "hint": "" }])
+   - "drawing": رسم صريح (q + answer وصف العناصر المطلوبة + modelImageUrl اختياري)
+   - "location": تحديد مكان التراكيب Where we can find (items: [{ "structure": "...", "answer": "..." }])
+   - "table": مقارنة أو تعداد داخل جدول (columns: [...] + rows: [{ "cells": [...], "givenFirst": true }])
+   - "passage": قطعة قراءة أو Case طويلة بأسئلة فرعية (title + passage + subQuestions: [...])
+5. لكل سؤال essay: أضف answer (الإجابة النموذجية الكاملة) و keywords (مصفوفة كلمات مفتاحية للتصحيح بالـ AI) لو موجودة في المصدر.
+6. لو الدرجة مكتوبة في المصدر أضف "points": الرقم.
 
-الصيغة المطلوبة (التزم بها حرفيًا):
-
-[MCQ]
-1. نص السؤال؟
-A) اختيار 1
-B) اختيار 2
-C) اختيار 3
-D) اختيار 4
-Answer: B
-Explanation: تفسير (فقط لو موجود في المصدر)
-
-[TF]
-2. عبارة صح أو خطأ.
-Answer: True
-
-[TERM]
-3. اكتب المصطلح العلمي / أكمل...
-Term: الإجابة الأساسية | بديل مقبول
-
-[ESSAY]
-4. سؤال مقالي؟
-Model Answer: الإجابة النموذجية كاملة في سطر واحد؛ النقطة الأولى؛ النقطة الثانية
-Keywords: كلمة مفتاحية 1 | كلمة مفتاحية 2
-Points: 3
-
-[PASSAGE]
-Read the following passage carefully and answer the questions below:
-(نص القطعة كما هو)
----
-1. سؤال فرعي؟
-A) ...
-B) ...
-Answer: A
-
-2. عبارة صح أو خطأ.
-Answer: False
-[/PASSAGE]
+مثال الهيكل الدقيق (التزم بأسماء الحقول حرفيًا):
+[
+  { "type": "mcq", "q": "...", "options": ["A", "B", "C", "D"], "answer": 1, "points": 1, "explanation": "" },
+  { "type": "tf", "q": "...", "answer": true, "points": 1, "explanation": "" },
+  { "type": "term", "subFormat": "complete", "q": "...", "answer": "...", "acceptedAnswers": [], "points": 1 },
+  { "type": "essay", "subFormat": "structured", "q": "...", "fields": ["Type", "Movement", "Bones", "Ligaments"], "answer": "...", "keywords": ["..."], "points": 4 },
+  { "type": "match", "q": "Match Column A with B:", "pairs": [{ "left": "...", "right": "..." }], "points": 2 },
+  { "type": "labeling", "q": "Label the diagram:", "labels": [{ "num": "1", "answer": "...", "hint": "" }], "points": 2 },
+  { "type": "location", "q": "Where can we find:", "items": [{ "structure": "...", "answer": "..." }], "points": 2 },
+  { "type": "table", "q": "Compare in a table:", "columns": ["Feature", "A", "B"], "rows": [{ "cells": ["...", "...", "..."], "givenFirst": true }], "points": 3 },
+  { "type": "drawing", "q": "Draw...", "answer": "Required elements...", "points": 3 },
+  { "type": "passage", "title": "Case / Passage:", "passage": "...", "subQuestions": [ { "type": "mcq", "q": "...", "options": ["...","..."], "answer": 0 } ] }
+]
 
 === المصدر (الصق الأسئلة هنا) ===
 `;
 
-export const AI_PROMPT_GENERATE_TEMPLATE = `أنت مُعدّ أسئلة امتحان لطلاب كلية الطب البيطري جامعة القاهرة. ألّف أسئلة من المادة العلمية أدناه فقط.
+export const AI_PROMPT_GENERATE_TEMPLATE = `أنت مُعدّ امتحانات محترف لكلية الطب البيطري جامعة القاهرة على منصة VETRION. ألّف أسئلة من المادة العلمية أدناه فقط وأخرجها كـ JSON صالح للاستيراد المباشر والتصحيح بالـ AI.
 
 قواعد صارمة:
-1. كل سؤال وكل إجابة يجب أن يكون له سند مباشر في المادة المكتوبة أدناه. ممنوع تستخدم معلومات من خارج المادة ولا من معرفتك العامة (أسماء أعصاب، أرقام، تصنيفات، قياسات...). لو المعلومة غير موجودة في المادة لا تسأل عنها.
-2. الإجابة النموذجية (Model Answer) تُكتب كلها في سطر واحد بدون ترقيم (افصل النقاط بفاصلة منقوطة ؛)، وهي وAnswer وTerm تُصاغ من المادة نفسها. لو لم تستطع تأكيد الإجابة من المادة، لا تكتب السؤال أصلًا.
-2-ب. لكل سؤال مقالي أضف Points: 2 (أو 3 للسؤال الأطول) وKeywords من 2 إلى 5 كلمات مأخوذة من المادة.
-3. لو المادة لا تكفي لعدد الأسئلة المطلوب، اكتب عددًا أقل ولا تحشو بأسئلة مخترعة. الجودة أهم من العدد.
-4. أسئلة الصور والرسومات ممنوعة (لا تصف شكلًا لم تره).
-5. وزّع الأسئلة على الأنواع حسب المطلوب: [MCQ] ثم [TF] ثم [TERM] ثم [ESSAY]، والاختيارات الخاطئة يجب أن تكون معقولة وليست مضحكة.
-6. الإخراج: الأسئلة بالصيغة فقط، بدون مقدمة أو خاتمة أو شرح أو علامات الكود. أول سطر في ردك يجب أن يكون وسم نوع السؤال.
+1. أخرج مصفوفة JSON صالحة فقط تبدأ بـ [ وتنتهي بـ ]. ممنوع أي مقدمة أو شرح أو خاتمة أو علامات \`\`\`.
+2. كل سؤال وإجابة يجب أن يكون له سند مباشر في المادة العلمية أدناه فقط (ممنوع تأليف معلومات من خارج المحتوى).
+3. لكل سؤال مقالي/Structured/Table: اكتب answer نموذجية واضحة + keywords (2 إلى 5 كلمات مفتاحية دقيقة) عشان التصحيح الذكي بالـ AI يشتغل بأعلى دقة.
+4. الأنواع المدعومة التي يمكنك استخدامها:
+   - "mcq" | "tf" | "term" (أو مع subFormat: "complete")
+   - "essay" (مع subFormat: "case" | "structured" + fields | "enumerate" | "compare")
+   - "match" (pairs) | "location" (items: Where we can find) | "table" (columns + rows) | "passage" (subQuestions)
+   (تجنّب labeling/drawing إذا لم تتوفر صورة مرفقة.)
+5. أضف "points" مناسبة لكل سؤال (1 للموضوعي، 2-4 للمقالي/الجدول/التوصيل).
 
-العدد المطلوب: (اكتب هنا مثلًا: 10 MCQ + 5 TF + 3 TERM + 2 ESSAY)
+العدد المطلوب: (اكتب هنا مثلًا: 10 mcq + 5 tf + 3 term + 2 match + 2 location + 1 table + 2 essay)
 
-الصيغة المطلوبة (التزم بها حرفيًا):
-
-[MCQ]
-1. نص السؤال؟
-A) اختيار 1
-B) اختيار 2
-C) اختيار 3
-D) اختيار 4
-Answer: B
-Explanation: تفسير (فقط لو موجود في المصدر)
-
-[TF]
-2. عبارة صح أو خطأ.
-Answer: True
-
-[TERM]
-3. اكتب المصطلح العلمي / أكمل...
-Term: الإجابة الأساسية | بديل مقبول
-
-[ESSAY]
-4. سؤال مقالي؟
-Model Answer: الإجابة النموذجية كاملة في سطر واحد؛ النقطة الأولى؛ النقطة الثانية
-Keywords: كلمة مفتاحية 1 | كلمة مفتاحية 2
-Points: 3
-
-[PASSAGE]
-Read the following passage carefully and answer the questions below:
-(نص القطعة كما هو)
----
-1. سؤال فرعي؟
-A) ...
-B) ...
-Answer: A
-
-2. عبارة صح أو خطأ.
-Answer: False
-[/PASSAGE]
+مثال الهيكل الدقيق:
+[
+  { "type": "mcq", "q": "...", "options": ["A", "B", "C", "D"], "answer": 0, "points": 1, "explanation": "..." },
+  { "type": "tf", "q": "...", "answer": false, "points": 1, "explanation": "..." },
+  { "type": "term", "subFormat": "complete", "q": "...", "answer": "...", "acceptedAnswers": [], "points": 1 },
+  { "type": "match", "q": "Match Column A with B:", "pairs": [{ "left": "...", "right": "..." }], "points": 2 },
+  { "type": "location", "q": "Where can we find:", "items": [{ "structure": "...", "answer": "..." }], "points": 2 },
+  { "type": "table", "q": "Compare in a table:", "columns": ["Feature", "A", "B"], "rows": [{ "cells": ["...", "...", "..."], "givenFirst": true }], "points": 3 },
+  { "type": "essay", "subFormat": "structured", "q": "...", "fields": ["Type", "Movement", "Bones"], "answer": "...", "keywords": ["..."], "points": 3 }
+]
 
 === المادة العلمية (الصق المحتوى هنا) ===
 `;

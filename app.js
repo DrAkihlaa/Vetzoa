@@ -35,6 +35,7 @@ import {
 } from "https://www.gstatic.com/firebasejs/13.5.0/firebase-firestore.js";
 import {
   QUESTION_TYPES,
+  SUB_FORMATS,
   SUB_QUESTION_TYPES,
   detectTextDirection,
   optionIndexToLetter,
@@ -2535,40 +2536,43 @@ async function callAiProvider(promptText, aiConfig, timeoutMs = 28000) {
   }
 }
 
+function serializeAnsForAi(val) {
+  if (val === null || val === undefined) return "";
+  if (typeof val === "object" && !Array.isArray(val)) {
+    return Object.entries(val)
+      .map(([k, v]) => `${k}: ${String(v ?? "").trim()}`)
+      .filter((line) => !line.endsWith(": "))
+      .join("\n")
+      .trim();
+  }
+  return String(val).trim();
+}
+
 async function gradeExamEssaysWithAi(questions, answers, aiConfig, { subjectName = "", examTitle = "" } = {}) {
   const itemsToGrade = [];
+  const pushCandidate = (q, ans, key, passageContext = "") => {
+    if (q.type !== "essay" && q.type !== "table") return;
+    const ansText = serializeAnsForAi(ans);
+    if (!ansText || !canAiGradeEssay(q)) return;
+    const modelText = q.type === "table"
+      ? (q.rows || []).map((r) => (q.columns || []).map((c, i) => `${c}: ${(r.cells || [])[i] || ""}`).join(" | ")).join("\n")
+      : q.answer;
+    itemsToGrade.push({
+      key,
+      question: q.q,
+      modelAnswer: modelText,
+      keywords: q.keywords || [],
+      studentAnswer: ansText,
+      maxPoints: q.points || 1,
+      passageContext
+    });
+  };
   questions.forEach((q, qIdx) => {
-    if (q.type === "essay") {
-      const ansText = String(answers[qIdx] || "").trim();
-      if (ansText && canAiGradeEssay(q)) {
-        itemsToGrade.push({
-          key: String(qIdx),
-          question: q.q,
-          modelAnswer: q.answer,
-          keywords: q.keywords || [],
-          studentAnswer: ansText,
-          maxPoints: q.points || 1,
-          passageContext: ""
-        });
-      }
+    if (q.type === "essay" || q.type === "table") {
+      pushCandidate(q, answers[qIdx], String(qIdx), "");
     } else if (q.type === "passage") {
       const subArr = Array.isArray(answers[qIdx]) ? answers[qIdx] : [];
-      q.subQuestions.forEach((sq, sIdx) => {
-        if (sq.type === "essay") {
-          const ansText = String(subArr[sIdx] || "").trim();
-          if (ansText && canAiGradeEssay(sq)) {
-            itemsToGrade.push({
-              key: `${qIdx}:${sIdx}`,
-              question: sq.q,
-              modelAnswer: sq.answer,
-              keywords: sq.keywords || [],
-              studentAnswer: ansText,
-              maxPoints: sq.points || 1,
-              passageContext: q.passage || ""
-            });
-          }
-        }
-      });
+      q.subQuestions.forEach((sq, sIdx) => pushCandidate(sq, subArr[sIdx], `${qIdx}:${sIdx}`, q.passage || ""));
     }
   });
 
@@ -2925,6 +2929,67 @@ function renderReviewItemCard(res, labelNum, { legacyNoAnswers = false } = {}) {
           ${res.matchedKeywords.map((kw) => `<span class="kw-chip hit">${ico("check", "ico-sm")} ${esc(kw)}</span>`).join("")}
           ${res.missedKeywords.map((kw) => `<span class="kw-chip miss">${ico("x", "ico-sm")} ${esc(kw)}</span>`).join("")}
         </div>` : ""}`;
+  } else if (q.type === "match") {
+    const rows = Array.isArray(res.pairResults) && res.pairResults.length > 0
+      ? res.pairResults
+      : (q.pairs || []).map((p) => ({ left: p.left, expected: p.right, picked: "", ok: false }));
+    body = `
+      <div class="stack mb-3" style="gap:8px;">
+        ${rows.map((r, i) => `
+          <div class="q-review-pair ${r.ok ? "is-ok" : "is-bad"}">
+            <span class="q-pair-num">${i + 1}</span>
+            <strong dir="auto">${esc(r.left)}</strong>
+            <span class="q-pair-arrow">→</span>
+            <span dir="auto">${r.picked ? esc(r.picked) : `<em class="text-muted">لم يُجب</em>`}</span>
+            ${!r.ok ? `<span class="badge badge-success" dir="auto">الصح: ${esc(r.expected)}</span>` : `<span class="badge badge-success">✓</span>`}
+          </div>`).join("")}
+      </div>`;
+  } else if (q.type === "labeling" || q.type === "location") {
+    const rows = Array.isArray(res.itemResults) && res.itemResults.length > 0
+      ? res.itemResults
+      : (q.type === "labeling" ? (q.labels || []).map((l) => ({ prompt: l.num, expected: l.answer, picked: "", ok: false })) : (q.items || []).map((it) => ({ prompt: it.structure, expected: it.answer, picked: "", ok: false })));
+    body = `
+      <div class="stack mb-3" style="gap:8px;">
+        ${rows.map((r) => `
+          <div class="q-review-pair ${r.ok ? "is-ok" : "is-bad"}">
+            <span class="badge badge-info">${esc(r.prompt)}</span>
+            <span dir="auto">إجابتك: ${r.picked ? `<strong>${esc(r.picked)}</strong>` : `<em class="text-muted">لم يُجب</em>`}</span>
+            ${!r.ok ? `<span class="badge badge-success" dir="auto">الصح: ${esc(r.expected)}</span>` : `<span class="badge badge-success">✓</span>`}
+          </div>`).join("")}
+      </div>`;
+  } else if (q.type === "drawing") {
+    const uUrl = res.userAnswer && typeof res.userAnswer === "object" ? res.userAnswer.dataUrl : (typeof res.userAnswer === "string" && res.userAnswer.startsWith("data:image") ? res.userAnswer : "");
+    const mImg = safeUrl(q.modelImageUrl);
+    body = `
+      <div class="grid ${legacyNoAnswers ? "grid-cols-1" : "grid-cols-2"} mb-3">
+        ${!legacyNoAnswers ? `
+          <div class="review-answer-box">
+            <span class="text-xs text-muted fw-bold mb-2" style="display:block;">رسمتك:</span>
+            ${uUrl ? `<img src="${esc(uUrl)}" alt="Your drawing" class="q-draw-preview" />` : `<span class="text-muted">لم تُرفع رسمة</span>`}
+          </div>` : ""}
+        <div class="review-answer-box is-model">
+          <span class="text-xs text-muted fw-bold mb-2" style="display:block;">الرسمة / الوصف النموذجي:</span>
+          ${mImg ? `<img src="${esc(mImg)}" alt="Model drawing" class="q-draw-preview mb-2" />` : ""}
+          ${q.answer ? `<div dir="auto" style="white-space:pre-line;">${esc(q.answer)}</div>` : (!mImg ? `<span class="text-muted">—</span>` : "")}
+        </div>
+      </div>`;
+  } else if (q.type === "table") {
+    const cols = Array.isArray(q.columns) ? q.columns : [];
+    const ansObj = res.userAnswer && typeof res.userAnswer === "object" ? res.userAnswer : {};
+    body = `
+      <div class="q-table-scroll mb-3">
+        <table class="q-data-table">
+          <thead><tr>${cols.map((c) => `<th>${esc(c)}</th>`).join("")}</tr></thead>
+          <tbody>
+            ${(q.rows || []).map((r, ri) => `<tr>${cols.map((_, ci) => {
+              const isGiven = r.givenFirst && ci === 0;
+              const uCell = ansObj[`${ri}_${ci}`] || "";
+              const mCell = (r.cells || [])[ci] || "";
+              return isGiven ? `<th>${esc(mCell)}</th>` : `<td dir="auto">${!legacyNoAnswers ? `<div class="text-xs text-muted">إجابتك: ${esc(uCell || "—")}</div>` : ""}<div class="text-xs fw-bold" style="color:var(--status-success);">النموذج: ${esc(mCell || "—")}</div></td>`;
+            }).join("")}</tr>`).join("")}
+          </tbody>
+        </table>
+      </div>`;
   }
 
   return `
@@ -3427,10 +3492,89 @@ async function renderExamRunner(container, examId) {
           <span class="form-hint">اكتب المصطلح العلمي بدقة (يتم تجاهل حالة الأحرف والفروق الإملائية الطفيفة تلقائيًا).</span>
         </div>`;
     }
+    if (q.type === "match") {
+      const pairs = Array.isArray(q.pairs) ? q.pairs : [];
+      const ansObj = ans && typeof ans === "object" && !Array.isArray(ans) ? ans : {};
+      const rightOptions = pairs.map((p) => p.right).filter(Boolean).slice().sort((a, b) => a.localeCompare(b));
+      return `
+        <div class="q-match-list" data-match-wrap="${qIdx}" ${subAttr}>
+          ${pairs.map((p, i) => `
+            <div class="q-match-row">
+              <div class="q-match-left"><span class="q-pair-num">${i + 1}</span><span dir="auto">${esc(p.left)}</span></div>
+              <span class="q-pair-arrow">←</span>
+              <select class="form-control q-match-select" data-match-sel="${i}" ${qAttr} ${subAttr}>
+                <option value="">اختر المطابق...</option>
+                ${rightOptions.map((ro) => `<option value="${esc(ro)}" ${ansObj[i] === ro ? "selected" : ""}>${esc(ro)}</option>`).join("")}
+              </select>
+            </div>`).join("")}
+        </div>`;
+    }
+    if (q.type === "labeling" || q.type === "location") {
+      const list = q.type === "labeling" ? (q.labels || []) : (q.items || []);
+      const ansObj = ans && typeof ans === "object" && !Array.isArray(ans) ? ans : {};
+      return `
+        <div class="stack" style="gap:9px;">
+          ${list.map((it, i) => {
+            const lbl = q.type === "labeling" ? (it.num || String(i + 1)) : it.structure;
+            const hint = q.type === "labeling" && it.hint ? ` (${it.hint})` : "";
+            return `
+              <div class="q-multi-input-row">
+                <span class="badge badge-info q-multi-lbl" dir="auto">${esc(lbl)}${esc(hint)}</span>
+                <input type="text" class="exam-text-input" dir="auto" data-dict-input="${i}" ${qAttr} ${subAttr}
+                  value="${esc(ansObj[i] || "")}" placeholder="${q.type === "labeling" ? "اكتب اسم الجزء..." : "أين يوجد هذا التركيب؟"}" autocomplete="off" />
+              </div>`;
+          }).join("")}
+        </div>`;
+    }
+    if (q.type === "drawing") {
+      const dObj = ans && typeof ans === "object" ? ans : (typeof ans === "string" && ans.startsWith("data:image") ? { dataUrl: ans } : {});
+      return `
+        <div class="q-draw-box" data-draw-wrap="1" ${qAttr} ${subAttr}>
+          <div class="q-draw-toolbar">
+            <span class="text-xs fw-bold text-muted">ارسم هنا بإيدك أو ارفع صورة رسمتك:</span>
+            <div class="flex-row flex-wrap" style="gap:6px;">
+              <input type="color" class="q-draw-color" value="#0ce3b6" data-draw-color="1" ${qAttr} ${subAttr} title="لون القلم" />
+              <button type="button" class="btn btn-secondary btn-sm" data-draw-clear="1" ${qAttr} ${subAttr}>مسح اللوحة</button>
+              <label class="btn btn-outline btn-sm" style="cursor:pointer;">رفع صورة <input type="file" accept="image/*" class="hidden" data-draw-upload="1" ${qAttr} ${subAttr} /></label>
+            </div>
+          </div>
+          <canvas class="q-draw-canvas" width="680" height="320" data-draw-canvas="1" ${qAttr} ${subAttr} data-existing="${esc(dObj.dataUrl || "")}"></canvas>
+          <span class="form-hint">عند التسليم، تُعرض الرسمة النموذجية لمقارنة رسمتك وتقييمها ذاتيًا.</span>
+        </div>`;
+    }
+    if (q.type === "table") {
+      const cols = Array.isArray(q.columns) ? q.columns : [];
+      const ansObj = ans && typeof ans === "object" && !Array.isArray(ans) ? ans : {};
+      return `
+        <div class="q-table-scroll">
+          <table class="q-data-table">
+            <thead><tr>${cols.map((c) => `<th>${esc(c)}</th>`).join("")}</tr></thead>
+            <tbody>
+              ${(q.rows || []).map((r, ri) => `<tr>${cols.map((_, ci) => {
+                if (r.givenFirst && ci === 0) return `<th dir="auto">${esc((r.cells || [])[0] || "")}</th>`;
+                const cellKey = `${ri}_${ci}`;
+                return `<td><textarea class="q-cell-input" dir="auto" rows="2" data-table-cell="${cellKey}" ${qAttr} ${subAttr} placeholder="اكتب هنا...">${esc(ansObj[cellKey] || "")}</textarea></td>`;
+              }).join("")}</tr>`).join("")}
+            </tbody>
+          </table>
+        </div>`;
+    }
+    if (q.type === "essay" && Array.isArray(q.fields) && q.fields.length > 0) {
+      const ansObj = ans && typeof ans === "object" && !Array.isArray(ans) ? ans : {};
+      return `
+        <div class="q-structured-fields">
+          ${q.fields.map((fname) => `
+            <div class="form-group" style="margin-bottom:10px;">
+              <label class="form-label" dir="auto">${esc(fname)}</label>
+              <textarea class="exam-text-input" style="min-height:68px;" dir="auto" data-struct-field="${esc(fname)}" ${qAttr} ${subAttr} placeholder="اكتب ${esc(fname)}...">${esc(ansObj[fname] || "")}</textarea>
+            </div>`).join("")}
+        </div>`;
+    }
     const textVal = String(ans || "");
     const wordCount = textVal.trim() ? textVal.trim().split(/\s+/).length : 0;
     return `
       <div>
+        ${q.subFormat && SUB_FORMATS[q.subFormat] ? `<span class="badge badge-info mb-2">${esc(SUB_FORMATS[q.subFormat].ar)}</span>` : ""}
         <textarea class="exam-text-input exam-essay-input" dir="auto" data-essay-input="1" ${qAttr} ${subAttr}
           placeholder="${esc(t("writeEssayPlaceholder"))}">${esc(textVal)}</textarea>
         <div class="flex-between text-xs text-muted mt-1">
@@ -3632,10 +3776,10 @@ async function renderExamRunner(container, examId) {
 
     const aiConfig = await loadAiConfig();
     const hasAiEssayCandidate = aiConfig.enabled !== false && questions.some((q, qIdx) => {
-      if (q.type === "essay") return String(answers[qIdx] || "").trim() && canAiGradeEssay(q);
+      if (q.type === "essay" || q.type === "table") return serializeAnsForAi(answers[qIdx]) && canAiGradeEssay(q);
       if (q.type === "passage") {
         const subArr = Array.isArray(answers[qIdx]) ? answers[qIdx] : [];
-        return q.subQuestions.some((sq, sIdx) => sq.type === "essay" && String(subArr[sIdx] || "").trim() && canAiGradeEssay(sq));
+        return q.subQuestions.some((sq, sIdx) => (sq.type === "essay" || sq.type === "table") && serializeAnsForAi(subArr[sIdx]) && canAiGradeEssay(sq));
       }
       return false;
     });
@@ -3860,6 +4004,114 @@ async function renderExamRunner(container, examId) {
           answers[qIdx] = ta.value;
         }
         updateProgressHudOnly();
+      });
+    });
+
+    // Helper for object-valued answers (match / labeling / location / table / structured essay)
+    const setDictAns = (el, key, value) => {
+      const qIdx = Number(el.dataset.q);
+      const isSub = el.dataset.sub !== undefined;
+      const sIdx = isSub ? Number(el.dataset.sub) : null;
+      const cur = isSub ? answers[qIdx][sIdx] : answers[qIdx];
+      const next = (cur && typeof cur === "object" && !Array.isArray(cur)) ? { ...cur } : {};
+      next[key] = value;
+      if (isSub) {
+        answers[qIdx][sIdx] = next;
+        const hasAny = Object.values(next).some((v) => String(v ?? "").trim().length > 0);
+        container.querySelector(`[data-subcard="${qIdx}:${sIdx}"]`)?.classList.toggle("is-answered", hasAny);
+      } else {
+        answers[qIdx] = next;
+      }
+      updateProgressHudOnly();
+    };
+
+    container.querySelectorAll("[data-match-sel]").forEach((sel) => {
+      sel.addEventListener("change", () => setDictAns(sel, sel.dataset.matchSel, sel.value));
+    });
+    container.querySelectorAll("[data-dict-input]").forEach((inp) => {
+      inp.addEventListener("input", () => setDictAns(inp, inp.dataset.dictInput, inp.value));
+    });
+    container.querySelectorAll("[data-table-cell]").forEach((ta) => {
+      ta.addEventListener("input", () => setDictAns(ta, ta.dataset.tableCell, ta.value));
+    });
+    container.querySelectorAll("[data-struct-field]").forEach((ta) => {
+      ta.addEventListener("input", () => setDictAns(ta, ta.dataset.structField, ta.value));
+    });
+
+    // Interactive Drawing Pad (HTML5 Canvas + image upload)
+    container.querySelectorAll("[data-draw-canvas]").forEach((canvas) => {
+      const ctx = canvas.getContext("2d");
+      const qIdx = Number(canvas.dataset.q);
+      const isSub = canvas.dataset.sub !== undefined;
+      const sIdx = isSub ? Number(canvas.dataset.sub) : null;
+      const saveCanvas = () => {
+        const dataUrl = canvas.toDataURL("image/png");
+        if (isSub) answers[qIdx][sIdx] = { dataUrl };
+        else answers[qIdx] = { dataUrl };
+        updateProgressHudOnly();
+      };
+      ctx.fillStyle = "#0f172a";
+      ctx.fillRect(0, 0, canvas.width, canvas.height);
+      const existing = canvas.dataset.existing;
+      if (existing) {
+        const im = new Image();
+        im.onload = () => ctx.drawImage(im, 0, 0, canvas.width, canvas.height);
+        im.src = existing;
+      }
+      const box = canvas.closest("[data-draw-wrap]");
+      const colorInp = box?.querySelector("[data-draw-color]");
+      let drawing = false;
+      const posOf = (e) => {
+        const r = canvas.getBoundingClientRect();
+        const pt = e.touches ? e.touches[0] : e;
+        return { x: (pt.clientX - r.left) * (canvas.width / r.width), y: (pt.clientY - r.top) * (canvas.height / r.height) };
+      };
+      const start = (e) => {
+        drawing = true;
+        const p = posOf(e);
+        ctx.beginPath();
+        ctx.moveTo(p.x, p.y);
+        ctx.strokeStyle = colorInp?.value || "#0ce3b6";
+        ctx.lineWidth = 3.5;
+        ctx.lineCap = "round";
+        ctx.lineJoin = "round";
+        if (e.cancelable) e.preventDefault();
+      };
+      const move = (e) => {
+        if (!drawing) return;
+        const p = posOf(e);
+        ctx.lineTo(p.x, p.y);
+        ctx.stroke();
+        if (e.cancelable) e.preventDefault();
+      };
+      const end = () => { if (!drawing) return; drawing = false; saveCanvas(); };
+      canvas.addEventListener("pointerdown", start);
+      canvas.addEventListener("pointermove", move);
+      window.addEventListener("pointerup", end);
+      box?.querySelector("[data-draw-clear]")?.addEventListener("click", () => {
+        ctx.fillStyle = "#0f172a";
+        ctx.fillRect(0, 0, canvas.width, canvas.height);
+        if (isSub) answers[qIdx][sIdx] = null;
+        else answers[qIdx] = null;
+        updateProgressHudOnly();
+      });
+      box?.querySelector("[data-draw-upload]")?.addEventListener("change", (ev) => {
+        const file = ev.target.files?.[0];
+        if (!file) return;
+        const reader = new FileReader();
+        reader.onload = () => {
+          const im = new Image();
+          im.onload = () => {
+            ctx.fillStyle = "#0f172a";
+            ctx.fillRect(0, 0, canvas.width, canvas.height);
+            const scale = Math.min(canvas.width / im.width, canvas.height / im.height);
+            const w = im.width * scale, h = im.height * scale;
+            ctx.drawImage(im, (canvas.width - w) / 2, (canvas.height - h) / 2, w, h);
+            saveCanvas();
+          };
+          im.src = reader.result;
+        };
+        reader.readAsDataURL(file);
       });
     });
 
@@ -5131,8 +5383,13 @@ async function renderAdminAcademic(container, selectedSubjectId = null) {
 
 function createEmptyQuestionDraft(type = "mcq") {
   if (type === "tf") return { type: "tf", q: "", imageUrl: "", answer: true, points: 1, explanation: "" };
-  if (type === "term") return { type: "term", q: "", imageUrl: "", answer: "", acceptedAnswers: [], fuzzyMatch: true, caseSensitive: false, points: 1, explanation: "" };
-  if (type === "essay") return { type: "essay", q: "", imageUrl: "", answer: "", keywords: [], gradingMode: "ai", points: 2, explanation: "" };
+  if (type === "term") return { type: "term", q: "", imageUrl: "", answer: "", acceptedAnswers: [], subFormat: "", fuzzyMatch: true, caseSensitive: false, points: 1, explanation: "" };
+  if (type === "essay") return { type: "essay", q: "", imageUrl: "", answer: "", keywords: [], subFormat: "", fields: [], gradingMode: "ai", points: 2, explanation: "" };
+  if (type === "match") return { type: "match", q: "وصّل بين العمود (أ) وما يناسبه من العمود (ب):", imageUrl: "", pairs: [{ left: "", right: "" }, { left: "", right: "" }], points: 2, explanation: "" };
+  if (type === "labeling") return { type: "labeling", q: "أكمل البيانات المشار إليها بالأرقام على الرسمة:", imageUrl: "", labels: [{ num: "1", hint: "", answer: "", acceptedAnswers: [] }, { num: "2", hint: "", answer: "", acceptedAnswers: [] }], points: 2, explanation: "" };
+  if (type === "drawing") return { type: "drawing", q: "", imageUrl: "", answer: "", modelImageUrl: "", allowCanvas: true, allowUpload: true, points: 3, explanation: "" };
+  if (type === "location") return { type: "location", q: "حدد مكان تواجد كل تركيب من التراكيب التالية (Where we can find):", imageUrl: "", items: [{ structure: "", answer: "", acceptedAnswers: [] }, { structure: "", answer: "", acceptedAnswers: [] }], points: 2, explanation: "" };
+  if (type === "table") return { type: "table", q: "أكمل الجدول التالي:", imageUrl: "", columns: ["وجه المقارنة", "العنصر الأول", "العنصر الثاني"], rows: [{ cells: ["", "", ""], givenFirst: true }, { cells: ["", "", ""], givenFirst: true }], points: 3, explanation: "" };
   if (type === "passage") return { type: "passage", title: "Read the following passage carefully and answer the questions below:", passage: "", imageUrl: "", subQuestions: [createEmptyQuestionDraft("mcq")] };
   return { type: "mcq", q: "", imageUrl: "", options: ["", "", "", ""], answer: 0, points: 1, explanation: "" };
 }
@@ -5197,9 +5454,112 @@ function renderSingleBuilderFieldsHtml(draft, prefix = "main", isSub = false, su
         <input type="checkbox" data-b-check="fuzzyMatch" ${subAttr} ${draft.fuzzyMatch !== false ? "checked" : ""} />
         <span>السماح بالتصحيح الذكي للفروق الإملائية الطفيفة (حرف واحد) وتطبيع الهمزات والـ (ال)</span>
       </label>`;
+  } else if (tVal === "match") {
+    const pairs = Array.isArray(draft.pairs) && draft.pairs.length > 0 ? draft.pairs : [{ left: "", right: "" }, { left: "", right: "" }];
+    specificHtml = `
+      <div class="form-group">
+        <div class="flex-between mb-2">
+          <label class="form-label" style="margin:0;">أزواج التوصيل (العمود أ ← العمود ب الصحيح)</label>
+          <button type="button" class="btn btn-secondary btn-sm" data-add-pair="1" ${subAttr}>+ إضافة صف</button>
+        </div>
+        <div class="stack" style="gap:8px;">
+          ${pairs.map((p, i) => `
+            <div class="q-builder-pair-row">
+              <span class="q-pair-num">${i + 1}</span>
+              <input class="form-control" dir="auto" data-b-pair-l="${i}" ${subAttr} value="${esc(p.left || "")}" placeholder="العمود (أ)..." required />
+              <span class="q-pair-arrow">→</span>
+              <input class="form-control" dir="auto" data-b-pair-r="${i}" ${subAttr} value="${esc(p.right || "")}" placeholder="المطابق في (ب)..." required />
+              ${pairs.length > 2 ? `<button type="button" class="btn btn-danger btn-sm" data-rem-pair="${i}" ${subAttr}>×</button>` : ""}
+            </div>`).join("")}
+        </div>
+      </div>`;
+  } else if (tVal === "labeling") {
+    const labels = Array.isArray(draft.labels) && draft.labels.length > 0 ? draft.labels : [{ num: "1", hint: "", answer: "" }, { num: "2", hint: "", answer: "" }];
+    specificHtml = `
+      <div class="form-group">
+        <div class="flex-between mb-2">
+          <label class="form-label" style="margin:0;">البيانات المرقمة على الرسمة (تأكد من وضع رابط الصورة بالأعلى)</label>
+          <button type="button" class="btn btn-secondary btn-sm" data-add-label="1" ${subAttr}>+ إضافة رقم</button>
+        </div>
+        <div class="stack" style="gap:8px;">
+          ${labels.map((l, i) => `
+            <div class="q-builder-pair-row">
+              <input class="form-control" style="max-width:74px;text-align:center;" data-b-lbl-n="${i}" ${subAttr} value="${esc(l.num || String(i + 1))}" placeholder="1" />
+              <input class="form-control" dir="auto" data-b-lbl-a="${i}" ${subAttr} value="${esc(l.answer || "")}" placeholder="الاسم الصحيح للجزء..." required />
+              <input class="form-control" dir="auto" data-b-lbl-h="${i}" ${subAttr} value="${esc(l.hint || "")}" placeholder="تلميح اختياري" />
+              ${labels.length > 1 ? `<button type="button" class="btn btn-danger btn-sm" data-rem-label="${i}" ${subAttr}>×</button>` : ""}
+            </div>`).join("")}
+        </div>
+      </div>`;
+  } else if (tVal === "drawing") {
+    specificHtml = `
+      <div class="grid grid-cols-2">
+        <div class="form-group">
+          <label class="form-label">رابط صورة الرسمة النموذجية (اختياري)</label>
+          <input class="form-control mono text-xs" data-b-field="modelImageUrl" ${subAttr} value="${esc(draft.modelImageUrl || "")}" placeholder="https://..." />
+        </div>
+        <div class="form-group">
+          <label class="form-label">وصف / عناصر الرسمة المطلوبة (يظهر للمراجعة)</label>
+          <textarea class="form-control" dir="auto" data-b-field="answer" ${subAttr} placeholder="مثال: ارسم الـ Nephron مع توضيح...">${esc(draft.answer || "")}</textarea>
+        </div>
+      </div>`;
+  } else if (tVal === "location") {
+    const items = Array.isArray(draft.items) && draft.items.length > 0 ? draft.items : [{ structure: "", answer: "" }, { structure: "", answer: "" }];
+    specificHtml = `
+      <div class="form-group">
+        <div class="flex-between mb-2">
+          <label class="form-label" style="margin:0;">التراكيب وأماكن تواجدها (Where we can find)</label>
+          <button type="button" class="btn btn-secondary btn-sm" data-add-loc="1" ${subAttr}>+ إضافة تركيب</button>
+        </div>
+        <div class="stack" style="gap:8px;">
+          ${items.map((it, i) => `
+            <div class="q-builder-pair-row">
+              <span class="q-pair-num">${i + 1}</span>
+              <input class="form-control" dir="auto" data-b-loc-s="${i}" ${subAttr} value="${esc(it.structure || "")}" placeholder="اسم التركيب..." required />
+              <span class="q-pair-arrow">→</span>
+              <input class="form-control" dir="auto" data-b-loc-a="${i}" ${subAttr} value="${esc(it.answer || "")}" placeholder="مكان التواجد..." required />
+              ${items.length > 1 ? `<button type="button" class="btn btn-danger btn-sm" data-rem-loc="${i}" ${subAttr}>×</button>` : ""}
+            </div>`).join("")}
+        </div>
+      </div>`;
+  } else if (tVal === "table") {
+    const cols = Array.isArray(draft.columns) && draft.columns.length >= 2 ? draft.columns : ["وجه المقارنة", "العنصر الأول", "العنصر الثاني"];
+    const rows = Array.isArray(draft.rows) && draft.rows.length > 0 ? draft.rows : [{ cells: cols.map(() => ""), givenFirst: true }];
+    specificHtml = `
+      <div class="form-group">
+        <label class="form-label">عناوين الأعمدة (افصل بـ | أو فاصلة)</label>
+        <input class="form-control" dir="auto" data-b-field="columns" ${subAttr} value="${esc(cols.join(" | "))}" placeholder="مثال: Feature | Artery | Vein" />
+      </div>
+      <div class="form-group">
+        <div class="flex-between mb-2">
+          <label class="form-label" style="margin:0;">صفوف الجدول النموذجي (العمود الأول يظهر للطالب كرأس صف)</label>
+          <button type="button" class="btn btn-secondary btn-sm" data-add-trow="1" ${subAttr}>+ إضافة صف</button>
+        </div>
+        <div class="q-table-scroll">
+          <table class="q-data-table">
+            <thead><tr>${cols.map((c) => `<th>${esc(c)}</th>`).join("")}<th></th></tr></thead>
+            <tbody>
+              ${rows.map((r, ri) => `<tr>${cols.map((_, ci) => `<td><input class="q-cell-input" dir="auto" data-b-tcell="${ri}:${ci}" ${subAttr} value="${esc((r.cells || [])[ci] || "")}" placeholder="${ci === 0 ? "وجه المقارنة" : "الإجابة"}" /></td>`).join("")}<td>${rows.length > 1 ? `<button type="button" class="btn btn-danger btn-sm" data-rem-trow="${ri}" ${subAttr}>×</button>` : ""}</td></tr>`).join("")}
+            </tbody>
+          </table>
+        </div>
+      </div>`;
   } else if (tVal === "essay") {
     const kwStr = Array.isArray(draft.keywords) ? draft.keywords.join(" | ") : "";
+    const fieldsStr = Array.isArray(draft.fields) ? draft.fields.join(" | ") : "";
     specificHtml = `
+      <div class="grid grid-cols-2 mb-2">
+        <div class="form-group">
+          <label class="form-label">شكل السؤال الفرعي (اختياري)</label>
+          <select class="form-control" data-b-field="subFormat" ${subAttr}>
+            ${Object.entries(SUB_FORMATS).map(([k, v]) => `<option value="${k}" ${(draft.subFormat || "") === k ? "selected" : ""}>${esc(v.ar)}</option>`).join("")}
+          </select>
+        </div>
+        <div class="form-group">
+          <label class="form-label">خانات محددة للطالب (اختياري — افصل بـ |)</label>
+          <input class="form-control" dir="auto" data-b-field="fields" ${subAttr} value="${esc(fieldsStr)}" placeholder="مثال: Type | Movement | Bones | Ligaments" />
+        </div>
+      </div>
       <div class="form-group">
         <label class="form-label">${esc(t("modelAnswer"))}</label>
         <textarea class="form-control" dir="auto" data-b-field="answer" ${subAttr} placeholder="اكتب الإجابة النموذجية الكاملة..." required>${esc(draft.answer || "")}</textarea>
@@ -5354,6 +5714,11 @@ async function renderAdminExams(container, selectedExamId = null) {
         else if (key === "answer" && targetObj.type === "mcq") targetObj.answer = Number(el.value || 0);
         else if (key === "acceptedAnswers") targetObj.acceptedAnswers = el.value.split("|").map((s) => s.trim()).filter(Boolean);
         else if (key === "keywords") targetObj.keywords = el.value.split(/[,،\|\n]/).map((s) => s.trim()).filter(Boolean);
+        else if (key === "fields") targetObj.fields = el.value.split(/[,،\|\n]/).map((s) => s.trim()).filter(Boolean);
+        else if (key === "columns") {
+          const cols = el.value.split(/[,،\|]/).map((s) => s.trim()).filter(Boolean);
+          if (cols.length >= 2) targetObj.columns = cols;
+        }
         else targetObj[key] = el.value;
       });
 
@@ -5369,6 +5734,29 @@ async function renderAdminExams(container, selectedExamId = null) {
       } else if (targetObj.type === "term") {
         const chk = form.querySelector(matchSelector("data-b-check"));
         if (chk) targetObj.fuzzyMatch = chk.checked;
+      } else if (targetObj.type === "match") {
+        const ls = [...form.querySelectorAll(matchSelector("data-b-pair-l"))];
+        const rs = [...form.querySelectorAll(matchSelector("data-b-pair-r"))];
+        if (ls.length > 0) targetObj.pairs = ls.map((el, i) => ({ left: el.value, right: rs[i]?.value || "" }));
+      } else if (targetObj.type === "labeling") {
+        const ns = [...form.querySelectorAll(matchSelector("data-b-lbl-n"))];
+        const as = [...form.querySelectorAll(matchSelector("data-b-lbl-a"))];
+        const hs = [...form.querySelectorAll(matchSelector("data-b-lbl-h"))];
+        if (ns.length > 0) targetObj.labels = ns.map((el, i) => ({ num: el.value, answer: as[i]?.value || "", hint: hs[i]?.value || "", acceptedAnswers: [] }));
+      } else if (targetObj.type === "location") {
+        const ss = [...form.querySelectorAll(matchSelector("data-b-loc-s"))];
+        const as = [...form.querySelectorAll(matchSelector("data-b-loc-a"))];
+        if (ss.length > 0) targetObj.items = ss.map((el, i) => ({ structure: el.value, answer: as[i]?.value || "", acceptedAnswers: [] }));
+      } else if (targetObj.type === "table") {
+        const colsLen = (targetObj.columns || []).length || 3;
+        const rowMap = {};
+        form.querySelectorAll(matchSelector("data-b-tcell")).forEach((el) => {
+          const [ri, ci] = el.dataset.bTcell.split(":").map(Number);
+          if (!rowMap[ri]) rowMap[ri] = new Array(colsLen).fill("");
+          rowMap[ri][ci] = el.value;
+        });
+        const keys = Object.keys(rowMap).map(Number).sort((a, b) => a - b);
+        if (keys.length > 0) targetObj.rows = keys.map((k) => ({ cells: rowMap[k], givenFirst: true }));
       }
     };
 
@@ -5508,6 +5896,53 @@ async function renderAdminExams(container, selectedExamId = null) {
       };
     });
 
+    wrap.querySelectorAll("[data-add-pair]").forEach((btn) => (btn.onclick = () => {
+      syncDraftFromDom();
+      const target = btn.dataset.subIdx !== undefined ? draft.subQuestions[Number(btn.dataset.subIdx)] : draft;
+      target.pairs = [...(target.pairs || []), { left: "", right: "" }];
+      renderBuilder();
+    }));
+    wrap.querySelectorAll("[data-rem-pair]").forEach((btn) => (btn.onclick = () => {
+      syncDraftFromDom();
+      const target = btn.dataset.subIdx !== undefined ? draft.subQuestions[Number(btn.dataset.subIdx)] : draft;
+      if ((target.pairs || []).length > 2) { target.pairs.splice(Number(btn.dataset.remPair), 1); renderBuilder(); }
+    }));
+    wrap.querySelectorAll("[data-add-label]").forEach((btn) => (btn.onclick = () => {
+      syncDraftFromDom();
+      const target = btn.dataset.subIdx !== undefined ? draft.subQuestions[Number(btn.dataset.subIdx)] : draft;
+      const nextNum = String((target.labels || []).length + 1);
+      target.labels = [...(target.labels || []), { num: nextNum, hint: "", answer: "", acceptedAnswers: [] }];
+      renderBuilder();
+    }));
+    wrap.querySelectorAll("[data-rem-label]").forEach((btn) => (btn.onclick = () => {
+      syncDraftFromDom();
+      const target = btn.dataset.subIdx !== undefined ? draft.subQuestions[Number(btn.dataset.subIdx)] : draft;
+      if ((target.labels || []).length > 1) { target.labels.splice(Number(btn.dataset.remLabel), 1); renderBuilder(); }
+    }));
+    wrap.querySelectorAll("[data-add-loc]").forEach((btn) => (btn.onclick = () => {
+      syncDraftFromDom();
+      const target = btn.dataset.subIdx !== undefined ? draft.subQuestions[Number(btn.dataset.subIdx)] : draft;
+      target.items = [...(target.items || []), { structure: "", answer: "", acceptedAnswers: [] }];
+      renderBuilder();
+    }));
+    wrap.querySelectorAll("[data-rem-loc]").forEach((btn) => (btn.onclick = () => {
+      syncDraftFromDom();
+      const target = btn.dataset.subIdx !== undefined ? draft.subQuestions[Number(btn.dataset.subIdx)] : draft;
+      if ((target.items || []).length > 1) { target.items.splice(Number(btn.dataset.remLoc), 1); renderBuilder(); }
+    }));
+    wrap.querySelectorAll("[data-add-trow]").forEach((btn) => (btn.onclick = () => {
+      syncDraftFromDom();
+      const target = btn.dataset.subIdx !== undefined ? draft.subQuestions[Number(btn.dataset.subIdx)] : draft;
+      const colsLen = (target.columns || []).length || 3;
+      target.rows = [...(target.rows || []), { cells: new Array(colsLen).fill(""), givenFirst: true }];
+      renderBuilder();
+    }));
+    wrap.querySelectorAll("[data-rem-trow]").forEach((btn) => (btn.onclick = () => {
+      syncDraftFromDom();
+      const target = btn.dataset.subIdx !== undefined ? draft.subQuestions[Number(btn.dataset.subIdx)] : draft;
+      if ((target.rows || []).length > 1) { target.rows.splice(Number(btn.dataset.remTrow), 1); renderBuilder(); }
+    }));
+
     wrap.querySelectorAll("[data-b-tf]").forEach((rad) => {
       rad.addEventListener("change", () => {
         syncDraftFromDom();
@@ -5555,15 +5990,29 @@ async function renderAdminExams(container, selectedExamId = null) {
       syncDraftFromDom();
       const cleaned = cleanQuestionForStorage(draft);
 
+      const getQuestionValidationError = (item) => {
+        if (!item.q) return "يرجى كتابة نص السؤال.";
+        if (item.type === "mcq" && (!Array.isArray(item.options) || item.options.length < 2 || item.options.some((o) => !String(o || "").trim()))) return "يرجى ملء جميع الاختيارات.";
+        if (item.type === "term" && !String(item.answer || "").trim()) return "يرجى كتابة المصطلح / الإجابة الصحيحة.";
+        if (item.type === "essay" && !String(item.answer || "").trim() && !(item.keywords || []).length) return "يرجى كتابة الإجابة النموذجية أو كلمات مفتاحية للمقالي.";
+        if (item.type === "match" && (!(item.pairs || []).length || item.pairs.some((p) => !String(p.left || "").trim() || !String(p.right || "").trim()))) return "يرجى استكمال كل أزواج التوصيل (العمود أ و ب).";
+        if (item.type === "labeling" && (!(item.labels || []).length || item.labels.some((l) => !String(l.answer || "").trim()))) return "يرجى كتابة الاسم الصحيح لكل رقم على الرسمة.";
+        if (item.type === "location" && (!(item.items || []).length || item.items.some((it) => !String(it.structure || "").trim() || !String(it.answer || "").trim()))) return "يرجى استكمال اسم التركيب ومكان تواجده.";
+        if (item.type === "table" && (!(item.columns || []).length || !(item.rows || []).length || item.rows.some((r) => !(r.cells || []).some((c) => String(c || "").trim())))) return "يرجى استكمال أعمدة وصفوف الجدول النموذجي.";
+        if (item.type === "drawing" && !String(item.answer || "").trim() && !item.modelImageUrl) return "يرجى كتابة وصف عناصر الرسمة المطلوبة أو وضع رابط صورة نموذجية.";
+        return "";
+      };
+
       if (cleaned.type === "passage") {
         if (!cleaned.passage) return toast("يرجى كتابة نص القطعة.", "warning");
         if (!cleaned.subQuestions || cleaned.subQuestions.length === 0) return toast("أضف سؤالاً فرعيًا واحدًا على الأقل للقطعة.", "warning");
-        const badSub = cleaned.subQuestions.find((sq) => !sq.q || (sq.type === "mcq" && sq.options.some((o) => !o)) || (sq.type === "term" && !sq.answer));
-        if (badSub) return toast("يرجى استكمال نصوص وإجابات جميع الأسئلة الفرعية.", "warning");
+        for (let si = 0; si < cleaned.subQuestions.length; si++) {
+          const errMsg = getQuestionValidationError(cleaned.subQuestions[si]);
+          if (errMsg) return toast(`سؤال فرعي ${si + 1}: ${errMsg}`, "warning");
+        }
       } else {
-        if (!cleaned.q) return toast("يرجى كتابة نص السؤال.", "warning");
-        if (cleaned.type === "mcq" && cleaned.options.some((o) => !o)) return toast("يرجى ملء جميع الاختيارات.", "warning");
-        if (cleaned.type === "term" && !cleaned.answer) return toast("يرجى كتابة المصطلح الصحيح.", "warning");
+        const errMsg = getQuestionValidationError(cleaned);
+        if (errMsg) return toast(errMsg, "warning");
       }
 
       const nextQuestions = editingIdx !== null
@@ -5598,8 +6047,25 @@ async function renderAdminExams(container, selectedExamId = null) {
       }
       if (q.type === "essay") {
         return `
+          ${q.subFormat && SUB_FORMATS[q.subFormat] ? `<span class="badge badge-info mt-1">${esc(SUB_FORMATS[q.subFormat].ar)}</span>` : ""}
+          ${(q.fields || []).length > 0 ? `<div class="flex-row flex-wrap mt-1" style="gap:4px;">${q.fields.map((f) => `<span class="badge badge-neutral">${esc(f)}</span>`).join("")}</div>` : ""}
           <div class="mt-2 text-xs text-muted" dir="auto"><strong>النموذج:</strong> ${esc((q.answer || "—").slice(0, 180))}${(q.answer || "").length > 180 ? "..." : ""}</div>
           ${(q.keywords || []).length > 0 ? `<div class="flex-row flex-wrap mt-1" style="gap:4px;">${q.keywords.map((k) => `<span class="badge badge-gold">${esc(k)}</span>`).join("")}</div>` : ""}`;
+      }
+      if (q.type === "match") {
+        return `<div class="flex-row flex-wrap mt-2" style="gap:5px;">${(q.pairs || []).map((p) => `<span class="badge badge-indigo">${esc(p.left)} → ${esc(p.right)}</span>`).join("")}</div>`;
+      }
+      if (q.type === "labeling") {
+        return `<div class="flex-row flex-wrap mt-2" style="gap:5px;">${(q.labels || []).map((l) => `<span class="badge badge-info">${esc(l.num)}: ${esc(l.answer)}</span>`).join("")}</div>`;
+      }
+      if (q.type === "location") {
+        return `<div class="flex-row flex-wrap mt-2" style="gap:5px;">${(q.items || []).map((it) => `<span class="badge badge-gold">${esc(it.structure)} → ${esc(it.answer)}</span>`).join("")}</div>`;
+      }
+      if (q.type === "drawing") {
+        return `<div class="mt-2 text-xs"><span class="badge badge-warning">رسم صريح${q.modelImageUrl ? " + صورة نموذجية" : ""}</span></div>`;
+      }
+      if (q.type === "table") {
+        return `<div class="mt-2 text-xs"><span class="badge badge-success">جدول ${(q.columns || []).length} أعمدة × ${(q.rows || []).length} صفوف</span></div>`;
       }
       if (q.type === "passage") {
         return `

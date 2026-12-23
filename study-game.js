@@ -286,6 +286,10 @@ export function createStudyRunner(app) {
     const hasInput = (q) => {
       if (q.type === "mcq") return S.answer !== null && S.answer !== undefined;
       if (q.type === "tf") return S.answer === true || S.answer === false;
+      if (q.type === "match" || q.type === "labeling" || q.type === "location" || q.type === "table" || (q.type === "essay" && (q.fields || []).length > 0)) {
+        return Boolean(S.answer && typeof S.answer === "object" && Object.values(S.answer).some((v) => String(v ?? "").trim().length > 0));
+      }
+      if (q.type === "drawing") return Boolean(S.answer && (typeof S.answer === "string" ? S.answer.trim() : S.answer.dataUrl));
       return String(S.answer ?? "").trim().length > 0;
     };
 
@@ -684,6 +688,45 @@ export function createStudyRunner(app) {
         const box = (val, label, icon) => `<button type="button" class="quiz-option tf-option ${stateClass(S.answer === val, Boolean(q.answer) === val)}" style="--i:${val ? 0 : 1}" data-st-tf="${val}" ${locked ? "disabled" : ""}><span class="quiz-opt-letter">${ico(icon, "ico-sm")}</span><span>${esc(label)}</span></button>`;
         return `<div class="tf-grid">${box(true, t("trueLabel"), "check")}${box(false, t("falseLabel"), "x")}</div>`;
       }
+      if (q.type === "match") {
+        const pairs = q.pairs || [];
+        const ansObj = S.answer && typeof S.answer === "object" ? S.answer : {};
+        const opts = pairs.map((p) => p.right).filter(Boolean).slice().sort((a, b) => a.localeCompare(b));
+        return `<div class="q-match-list">${pairs.map((p, i) => `
+          <div class="q-match-row">
+            <div class="q-match-left"><span class="q-pair-num">${i + 1}</span><span dir="auto">${esc(p.left)}</span></div>
+            <span class="q-pair-arrow">←</span>
+            <select class="form-control q-match-select" data-st-match="${i}" ${locked ? "disabled" : ""}>
+              <option value="">اختر المطابق...</option>
+              ${opts.map((o) => `<option value="${esc(o)}" ${ansObj[i] === o ? "selected" : ""}>${esc(o)}</option>`).join("")}
+            </select>
+          </div>`).join("")}</div>`;
+      }
+      if (q.type === "labeling" || q.type === "location") {
+        const list = q.type === "labeling" ? (q.labels || []) : (q.items || []);
+        const ansObj = S.answer && typeof S.answer === "object" ? S.answer : {};
+        return `<div class="stack" style="gap:9px;">${list.map((it, i) => `
+          <div class="q-multi-input-row">
+            <span class="badge badge-info q-multi-lbl" dir="auto">${esc(q.type === "labeling" ? (it.num || i + 1) : it.structure)}${q.type === "labeling" && it.hint ? ` (${esc(it.hint)})` : ""}</span>
+            <input type="text" class="exam-text-input" dir="auto" data-st-dict="${i}" value="${esc(ansObj[i] || "")}" ${locked ? "disabled" : ""} placeholder="${q.type === "labeling" ? "اسم الجزء..." : "مكان التواجد..."}" autocomplete="off" />
+          </div>`).join("")}</div>`;
+      }
+      if (q.type === "table") {
+        const cols = q.columns || [];
+        const ansObj = S.answer && typeof S.answer === "object" ? S.answer : {};
+        return `<div class="q-table-scroll"><table class="q-data-table"><thead><tr>${cols.map((c) => `<th>${esc(c)}</th>`).join("")}</tr></thead><tbody>${(q.rows || []).map((r, ri) => `<tr>${cols.map((_, ci) => {
+          if (r.givenFirst && ci === 0) return `<th dir="auto">${esc((r.cells || [])[0] || "")}</th>`;
+          const ck = `${ri}_${ci}`;
+          return `<td><textarea class="q-cell-input" dir="auto" rows="2" data-st-cell="${ck}" ${locked ? "disabled" : ""} placeholder="اكتب هنا...">${esc(ansObj[ck] || "")}</textarea></td>`;
+        }).join("")}</tr>`).join("")}</tbody></table></div>`;
+      }
+      if (q.type === "drawing") {
+        return `<div class="q-draw-box"><div class="q-draw-toolbar"><span class="text-xs fw-bold text-muted">لوحة الرسم السريعة</span><button type="button" class="btn btn-secondary btn-sm" id="st-draw-clear" ${locked ? "disabled" : ""}>مسح</button></div><canvas id="st-draw-canvas" class="q-draw-canvas" width="640" height="280"></canvas></div>`;
+      }
+      if (q.type === "essay" && (q.fields || []).length > 0) {
+        const ansObj = S.answer && typeof S.answer === "object" ? S.answer : {};
+        return `<div class="q-structured-fields">${q.fields.map((fn) => `<div class="form-group" style="margin-bottom:8px;"><label class="form-label" dir="auto">${esc(fn)}</label><input type="text" class="exam-text-input" dir="auto" data-st-field="${esc(fn)}" value="${esc(ansObj[fn] || "")}" ${locked ? "disabled" : ""} placeholder="اكتب ${esc(fn)}..." /></div>`).join("")}</div>`;
+      }
       if (q.type === "term") return `<input type="text" id="st-text" class="exam-text-input" dir="auto" value="${esc(S.answer || "")}" ${locked ? "disabled" : ""} placeholder="${esc(t("writeTermPlaceholder"))}" autocomplete="off" />`;
       return `<textarea id="st-text" class="exam-text-input exam-essay-input" dir="auto" ${locked ? "disabled" : ""} placeholder="${esc(t("writeEssayPlaceholder"))}">${esc(S.answer || "")}</textarea>`;
     }
@@ -697,6 +740,21 @@ export function createStudyRunner(app) {
       if (q.type === "term") {
         const alts = (q.acceptedAnswers || []).length ? `<div class="text-xs text-muted mt-1">${esc(t("acceptedAnswersLabel"))}: ${q.acceptedAnswers.map(esc).join(" • ")}</div>` : "";
         return `<div class="study-fb-answer" dir="auto"><span class="study-fb-label">المصطلح الصحيح:</span><strong>${esc(q.answer || "—")}</strong>${grade?.feedbackNote ? `<div class="text-xs mt-1 text-gold fw-bold">• ${esc(grade.feedbackNote)}</div>` : ""}${alts}</div>`;
+      }
+      if (q.type === "match") {
+        return `<div class="study-fb-answer"><span class="study-fb-label">التوصيل الصحيح:</span><div class="flex-row flex-wrap" style="gap:6px;margin-top:4px;">${(q.pairs || []).map((p) => `<span class="badge badge-success" dir="auto">${esc(p.left)} → ${esc(p.right)}</span>`).join("")}</div></div>`;
+      }
+      if (q.type === "labeling" || q.type === "location") {
+        const list = q.type === "labeling" ? (q.labels || []) : (q.items || []);
+        return `<div class="study-fb-answer"><span class="study-fb-label">الإجابات الصحيحة:</span><div class="flex-row flex-wrap" style="gap:6px;margin-top:4px;">${list.map((it) => `<span class="badge badge-success" dir="auto">${esc(q.type === "labeling" ? it.num : it.structure)}: ${esc(it.answer)}</span>`).join("")}</div></div>`;
+      }
+      if (q.type === "table") {
+        const cols = q.columns || [];
+        return `<div class="study-fb-answer"><span class="study-fb-label">الجدول النموذجي:</span><div class="q-table-scroll mt-1"><table class="q-data-table"><thead><tr>${cols.map((c) => `<th>${esc(c)}</th>`).join("")}</tr></thead><tbody>${(q.rows || []).map((r) => `<tr>${cols.map((_, ci) => `<td dir="auto">${esc((r.cells || [])[ci] || "")}</td>`).join("")}</tr>`).join("")}</tbody></table></div></div>`;
+      }
+      if (q.type === "drawing") {
+        const mImg = safeUrl(q.modelImageUrl);
+        return `<div class="study-fb-answer"><span class="study-fb-label">الرسمة النموذجية:</span>${mImg ? `<img src="${esc(mImg)}" alt="Model" class="q-draw-preview mt-1" />` : ""}${q.answer ? `<div dir="auto" class="mt-1" style="white-space:pre-line;">${esc(q.answer)}</div>` : ""}</div>`;
       }
       return `<div class="study-fb-answer" dir="auto"><span class="study-fb-label">${esc(t("modelAnswer"))}:</span><div style="white-space:pre-line;">${esc(q.answer || "لم تُضف إجابة نموذجية")}</div>${grade?.aiFeedback ? `<div class="study-ai-note mt-2"><span class="badge badge-info mb-1">${ico("sparkles", "ico-sm")} تعليق AI</span><div class="text-sm">${esc(grade.aiFeedback)}</div></div>` : ""}</div>`;
     }
@@ -844,6 +902,29 @@ export function createStudyRunner(app) {
       if (text) {
         text.addEventListener("input", () => { S.answer = text.value; enableCheck(text.value.trim()); });
         if (S.phase === "answering") text.focus({ preventScroll: true });
+      }
+      const setObjField = (key, val) => {
+        const cur = S.answer && typeof S.answer === "object" ? { ...S.answer } : {};
+        cur[key] = val;
+        S.answer = cur;
+        enableCheck(hasInput(curItem().question));
+      };
+      container.querySelectorAll("[data-st-match]").forEach((s) => s.addEventListener("change", () => setObjField(s.dataset.stMatch, s.value)));
+      container.querySelectorAll("[data-st-dict]").forEach((inp) => inp.addEventListener("input", () => setObjField(inp.dataset.stDict, inp.value)));
+      container.querySelectorAll("[data-st-cell]").forEach((ta) => ta.addEventListener("input", () => setObjField(ta.dataset.stCell, ta.value)));
+      container.querySelectorAll("[data-st-field]").forEach((inp) => inp.addEventListener("input", () => setObjField(inp.dataset.stField, inp.value)));
+      const stCanvas = container.querySelector("#st-draw-canvas");
+      if (stCanvas) {
+        const ctx = stCanvas.getContext("2d");
+        ctx.fillStyle = "#0f172a";
+        ctx.fillRect(0, 0, stCanvas.width, stCanvas.height);
+        if (S.answer?.dataUrl) { const im = new Image(); im.onload = () => ctx.drawImage(im, 0, 0, stCanvas.width, stCanvas.height); im.src = S.answer.dataUrl; }
+        let draw = false;
+        const pos = (e) => { const r = stCanvas.getBoundingClientRect(); return { x: (e.clientX - r.left) * (stCanvas.width / r.width), y: (e.clientY - r.top) * (stCanvas.height / r.height) }; };
+        stCanvas.addEventListener("pointerdown", (e) => { draw = true; const p = pos(e); ctx.beginPath(); ctx.moveTo(p.x, p.y); ctx.strokeStyle = "#0ce3b6"; ctx.lineWidth = 3.5; ctx.lineCap = "round"; });
+        stCanvas.addEventListener("pointermove", (e) => { if (!draw) return; const p = pos(e); ctx.lineTo(p.x, p.y); ctx.stroke(); });
+        window.addEventListener("pointerup", () => { if (!draw) return; draw = false; S.answer = { dataUrl: stCanvas.toDataURL("image/png") }; enableCheck(true); });
+        container.querySelector("#st-draw-clear")?.addEventListener("click", () => { ctx.fillStyle = "#0f172a"; ctx.fillRect(0, 0, stCanvas.width, stCanvas.height); S.answer = null; enableCheck(false); });
       }
       container.querySelectorAll("[data-st-rate]").forEach((b) => (b.onclick = () => rate(Number(b.dataset.stRate))));
     }
