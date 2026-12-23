@@ -1,5 +1,5 @@
 /**
- * AKHILLA | الأخلّاء — Multi-Type Exam Engine & Smart Importer (exam-engine.js)
+ * VETRION — Multi-Type Exam Engine & Smart Importer (exam-engine.js)
  * Supports: MCQ, True/False (tf), Scientific Term / Complete (term),
  * Essay / Short Answer (essay), and Reading Comprehension Passage (passage).
  */
@@ -151,7 +151,7 @@ function normalizeOptionsList(rawOptions) {
 }
 
 /**
- * Normalize any legacy or modern question object into canonical AKHILLA schema.
+ * Normalize any legacy or modern question object into canonical VETRION schema.
  */
 export function normalizeQuestion(raw, { allowPassage = true } = {}) {
   const src = raw && typeof raw === "object" ? raw : {};

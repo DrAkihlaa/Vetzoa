@@ -1,5 +1,5 @@
 /**
- * AKHILLA | وضع المذاكرة: "دكتور ضد المرض" (study-game.js)
+ * VETRION | وضع المذاكرة: "دكتور ضد المرض" (study-game.js)
  * كل اختبار = حالة حيوان مريض. الإجابة الصح ضربة للمرض، والغلط هجوم على المريض.
  */
 import {
@@ -60,20 +60,74 @@ function flattenItems(questions, passageLabel) {
   return items;
 }
 
+const DISEASE_THEMES = [
+  { main: "#9b5de5", dark: "#5f2ca8", glow: "rgba(155,93,229,.42)" },
+  { main: "#f15bb5", dark: "#a82471", glow: "rgba(241,91,181,.42)" },
+  { main: "#ef476f", dark: "#a31c3d", glow: "rgba(239,71,111,.42)" },
+  { main: "#00b4d8", dark: "#006987", glow: "rgba(0,180,216,.42)" },
+  { main: "#ff8c42", dark: "#b84a0b", glow: "rgba(255,140,66,.42)" }
+];
+
+let vSeq = 0;
+function virusBossSvg(theme, state = "idle", size = 68) {
+  const id = `vb${++vSeq}`;
+  const rage = state === "rage";
+  const dead = state === "dead";
+  const main = rage ? "#ff3b5c" : theme.main;
+  const dark = rage ? "#8f0e2c" : theme.dark;
+  const eyes = dead
+    ? `<path d="M40 53l10 10M50 53l-10 10M70 53l10 10M80 53l-10 10" stroke="#fff" stroke-width="4.5" stroke-linecap="round"/>`
+    : rage
+      ? `<path d="M36 47l18 7M84 47l-18 7" stroke="#ffe066" stroke-width="4.5" stroke-linecap="round"/><circle cx="46" cy="58" r="6" fill="#fff"/><circle cx="74" cy="58" r="6" fill="#fff"/><circle cx="46" cy="58" r="3" fill="#2b0b18"/><circle cx="74" cy="58" r="3" fill="#2b0b18"/>`
+      : `<circle cx="45" cy="56" r="7.5" fill="#fff"/><circle cx="75" cy="56" r="7.5" fill="#fff"/><circle cx="46.5" cy="56" r="3.8" fill="#1e102e"/><circle cx="76.5" cy="56" r="3.8" fill="#1e102e"/><circle cx="48" cy="54" r="1.4" fill="#fff"/><circle cx="78" cy="54" r="1.4" fill="#fff"/>`;
+  const mouth = dead
+    ? `<circle cx="60" cy="76" r="6" fill="#260f38"/>`
+    : rage
+      ? `<path d="M43 78q8-9 17 0q9-9 17 0q-17 12-34 0z" fill="#2b0b18"/><path d="M49 75l3 5 3-5M65 75l3 5 3-5" fill="#fff"/>`
+      : `<path d="M45 73q15 11 30 0" stroke="#220b34" stroke-width="4" fill="none" stroke-linecap="round"/>`;
+  return `<svg class="vb-svg state-${state}" viewBox="0 0 120 120" width="${size}" height="${size}" aria-hidden="true">
+    <defs>
+      <radialGradient id="${id}g" cx="38%" cy="32%" r="68%">
+        <stop offset="0%" stop-color="#fff" stop-opacity=".45"/>
+        <stop offset="35%" stop-color="${main}"/>
+        <stop offset="100%" stop-color="${dark}"/>
+      </radialGradient>
+    </defs>
+    <g class="vb-spikes">
+      ${[0,45,90,135,180,225,270,315].map((a) => `<g transform="rotate(${a} 60 60)"><rect x="55" y="10" width="10" height="22" rx="5" fill="${dark}"/><circle cx="60" cy="11" r="7" fill="${main}"/></g>`).join("")}
+    </g>
+    <circle cx="60" cy="60" r="36" fill="url(#${id}g)" stroke="${dark}" stroke-width="3"/>
+    <ellipse cx="47" cy="40" rx="12" ry="6" transform="rotate(-22 47 40)" fill="#fff" opacity=".28"/>
+    <circle cx="34" cy="72" r="4" fill="#fff" opacity=".16"/>
+    <circle cx="84" cy="70" r="5" fill="#fff" opacity=".14"/>
+    ${eyes}${mouth}
+  </svg>`;
+}
+
+function xrayIconSvg(size = 18) {
+  return `<svg class="xray-ico" viewBox="0 0 24 24" width="${size}" height="${size}" fill="none" aria-hidden="true">
+    <rect x="3" y="3" width="18" height="18" rx="4" stroke="currentColor" stroke-width="2" fill="rgba(56,189,248,.16)"/>
+    <path d="M12 6v12M8 9h8M7.5 12.5h9M9 16h6" stroke="#38bdf8" stroke-width="2" stroke-linecap="round"/>
+  </svg>`;
+}
+
 export function createStudyRunner(app) {
-  const { esc, t, ico, pick, safeUrl, mascot, toast, openModal, api } = app;
+  const { esc, t, ico, pick, safeUrl, mascot, toast, openModal, api, squad } = app;
+  const getLead = (id) => squad.getMascot(id);
+  const activeChar = () => squad.getActiveMascotId();
 
   const isCalm = () => { try { return localStorage.getItem(CALM_KEY) === "on"; } catch { return false; } };
   const setCalm = (on) => { try { localStorage.setItem(CALM_KEY, on ? "on" : "off"); } catch { /* ignore */ } };
 
-  function banner(emoji, text, tone = "hot") {
+  function banner(emoji, text, tone = "hot", charId = null) {
     document.querySelectorAll(".study-banner").forEach((n) => n.remove());
     if (isCalm()) return;
     const el = document.createElement("div");
     el.className = `study-banner tone-${tone}`;
-    el.innerHTML = `<span class="study-banner-emoji">${emoji}</span><strong>${esc(text)}</strong>`;
+    const art = charId ? `<span class="study-banner-char">${squad.renderMascot(charId, "excited", 44)}</span>` : `<span class="study-banner-emoji">${emoji}</span>`;
+    el.innerHTML = `${art}<strong>${esc(text)}</strong>`;
     document.body.appendChild(el);
-    setTimeout(() => el.remove(), 1900);
+    setTimeout(() => el.remove(), 2100);
   }
 
   function countUp(el, to, { prefix = "", suffix = "" } = {}) {
@@ -132,7 +186,9 @@ export function createStudyRunner(app) {
     const total = items.length;
     const maxHearts = app.getStudyHearts(exam);
     const patient = PATIENTS[hashOf(exam.id) % PATIENTS.length];
-    const disease = DISEASES[hashOf(exam.id + "d") % DISEASES.length];
+    const diseaseIdx = hashOf(exam.id + "d") % DISEASES.length;
+    const disease = DISEASES[diseaseIdx];
+    const diseaseTheme = DISEASE_THEMES[diseaseIdx % DISEASE_THEMES.length];
     const examTitle = pick(exam, "title");
     const maxXp = exam.xpReward !== undefined && exam.xpReward !== null ? Math.max(0, Number(exam.xpReward)) : 80;
     const signature = `${total}:${hashOf(JSON.stringify(questions))}`;
@@ -165,8 +221,23 @@ export function createStudyRunner(app) {
     const clearDraft = () => { try { localStorage.removeItem(draftKey); } catch { /* ignore */ } };
 
     let S = freshState();
+    let companionId = activeChar();
+    let wrongStreak = 0;
+    let squadCallout = null; // { charId, mood, text }
     let started = false, finished = false, alive = true, freshQ = true, passageOpen = true;
     let fx = "", gained = 0, lostHeart = false, startedAt = 0, aiConfig = null;
+    const setCallout = (charId, mood, text) => { squadCallout = { charId, mood, text }; };
+    const lineVars = () => {
+      const rem = Math.max(0, S.queue.length - S.index - 1);
+      return {
+        combo: S.combo,
+        patient: patient.name,
+        disease,
+        left: rem === 1 ? "سؤال واحد" : rem === 2 ? "سؤالين" : `${rem} أسئلة`
+      };
+    };
+    const say = (charId, cat) => squad.drawGameLine(charId, cat, lineVars());
+    const pickSpeaker = (primary, pool) => (Math.random() < 0.62 ? primary : pickRand(pool));
 
     const elapsedSec = () => S.elapsed + (startedAt ? Math.round((Date.now() - startedAt) / 1000) : 0);
     const save = () => {
@@ -239,27 +310,70 @@ export function createStudyRunner(app) {
       lostHeart = false;
 
       if (grade.status === "correct") {
+        const hadMiss = wrongStreak > 0;
+        wrongStreak = 0;
         S.damage[key] = 1;
         if (assisted) {
           fx = "hit"; app.playSound("partial");
+          setCallout("pino", "happy", say("pino", "retryWin"));
           if (!isRetry) queueForReview(key);
         } else {
           S.combo++;
           S.bestCombo = Math.max(S.bestCombo, S.combo);
           fx = S.combo >= 3 ? "crit" : "hit";
           app.playSound(S.combo >= 3 ? "combo" : "correct");
-          if (S.combo === 3) banner("🔥", "ضربة قاضية! كومبو ×3", "hot");
-          else if (S.combo === 5) banner("⚡", "كومبو ×5: المرض بيترنح", "blaze");
-          else if (S.combo === 10) banner("👑", "كومبو ×10: أسطورة", "legend");
-          if (heartsActive() && S.combo % 5 === 0 && S.hearts < maxHearts) { S.hearts++; toast("❤️ المريض استرد قلب بسبب الكومبو", "success"); }
+          if (S.combo === 3) {
+            banner("🔥", "ميمي: ضربة قاضية! كومبو ×3", "hot", "mimi");
+            if (!isCalm()) app.confetti(38, 1200);
+            setCallout("mimi", "excited", say("mimi", "combo"));
+          } else if (S.combo === 5) {
+            banner("⚡", "لوكا: كومبو ×5! المرض بيترنح", "blaze", "loka");
+            if (!isCalm()) app.confetti(65, 1600);
+            setCallout("loka", "excited", say("loka", "combo"));
+          } else if (S.combo === 10) {
+            banner("👑", "الشلّة كلها: كومبو ×10 أسطوري!", "legend", "loka");
+            if (!isCalm()) app.confetti(120, 2200);
+            setCallout("mimi", "excited", say("mimi", "combo"));
+          } else if (isRetry) {
+            const sp = pickSpeaker(companionId, ["loka", "pino", "toto", "mimi"]);
+            setCallout(sp, "cheer", say(sp, "retryWin"));
+          } else if (hadMiss) {
+            const sp = pickSpeaker(companionId, ["loka", "mimi", "toto"]);
+            setCallout(sp, "excited", say(sp, "comeback"));
+          } else if (S.combo >= 3) {
+            const sp = pickSpeaker(companionId, ["loka", "mimi", "pino", "toto"]);
+            setCallout(sp, "excited", say(sp, "combo"));
+          } else {
+            const sp = pickSpeaker(companionId, ["loka", "mimi", "pino", "toto"]);
+            setCallout(sp, "cheer", say(sp, "correct"));
+          }
+          if (heartsActive() && S.combo % 5 === 0 && S.hearts < maxHearts) {
+            S.hearts++;
+            if (!isCalm()) app.confetti(40, 1400);
+            setCallout("toto", "cheer", getLead("toto").gameLines.heal);
+            toast("🐰 توتو: رجّعنا قلب للمريض بسبب الكومبو! ❤️", "success");
+          }
         }
       } else if (grade.status === "partial") {
+        wrongStreak = 0;
         S.damage[key] = Math.max(S.damage[key] || 0, 0.5);
         S.combo = 0; fx = "hit"; app.playSound("partial");
+        const sp = pickSpeaker("pino", [companionId, "toto"]);
+        setCallout(sp, "think", say(sp, "partial"));
         queueForReview(key);
-      } else {
+      } else if (skipped) {
         S.combo = 0; fx = "attack"; app.playSound("wrong");
         if (heartsActive() && S.hearts > 0) { S.hearts--; lostHeart = true; }
+        const sp = pickSpeaker(companionId, ["pino", "toto", "loka"]);
+        setCallout(sp, "think", say(sp, "skip"));
+        queueForReview(key);
+      } else {
+        wrongStreak++;
+        S.combo = 0; fx = "attack"; app.playSound("wrong");
+        if (heartsActive() && S.hearts > 0) { S.hearts--; lostHeart = true; }
+        // Dynamic empathetic speaker switching based on consecutive misses
+        const sp = wrongStreak >= 3 ? "toto" : wrongStreak === 2 ? "pino" : pickSpeaker(companionId, ["toto", "loka", "mimi", "pino"]);
+        setCallout(sp, "sad", say(sp, "wrong"));
         if (!isCalm()) navigator.vibrate?.([30, 40, 30]);
         queueForReview(key);
       }
@@ -336,11 +450,30 @@ export function createStudyRunner(app) {
       return false;
     };
 
+    function showXrayOverlay() {
+      if (isCalm()) return;
+      document.querySelectorAll(".xray-overlay").forEach((n) => n.remove());
+      const el = document.createElement("div");
+      el.className = "xray-overlay";
+      el.innerHTML = `<div class="xray-scan-card">
+        <div class="xray-scan-beam"></div>
+        ${squad.renderMascot("pino", "excited", 74)}
+        <div class="xray-scan-text">
+          <strong>${xrayIconSvg(16)} أشعة بينو شغّالة!</strong>
+          <span>شلتلك اختيارين غلط عشان تشوف الإجابة أوضح</span>
+        </div>
+      </div>`;
+      document.body.appendChild(el);
+      setTimeout(() => el.remove(), 1450);
+    }
+
     function useXray() {
       const q = curItem().question;
       if (S.phase !== "answering" || !canXray(q)) return;
       removeOptions(q, 2);
       S.assisted[viewKey()] = true; S.xray--;
+      setCallout("pino", "cheer", getLead("pino").gameLines.xray);
+      showXrayOverlay();
       app.playSound("partial"); save(); renderStep();
     }
 
@@ -350,22 +483,36 @@ export function createStudyRunner(app) {
       let hint = "";
       if (q.type === "mcq") {
         const [i] = removeOptions(q, 1);
-        hint = `أنا متأكد إنها مش ${optionIndexToLetter(orderFor(q).indexOf(i), "en")}`;
+        hint = `بينو: أنا متأكد إنها مش ${optionIndexToLetter(orderFor(q).indexOf(i), "en")}`;
       } else if (q.type === "term") {
         const letters = String(q.answer).trim();
-        hint = `بتبدأ بحرف "${letters[0]}" وعدد حروفها ${letters.replace(/\s+/g, "").length}`;
+        hint = `بينو: بتبدأ بحرف "${letters[0]}" وعدد حروفها ${letters.replace(/\s+/g, "").length}`;
       } else {
-        hint = `متنساش تتكلم عن: ${String(q.keywords[0]).split("|")[0]}`;
+        hint = `بينو: متنساش تتكلم عن: ${String(q.keywords[0]).split("|")[0]}`;
       }
       S.hints[viewKey()] = hint;
       S.assisted[viewKey()] = true; S.consult--;
+      setCallout("pino", "think", `${getLead("pino").gameLines.consult} ${hint.replace(/^بينو:\s*/, "")}`);
       app.playSound("partial"); save(); renderStep();
     }
 
     function goTo(index) {
       S.index = index; S.phase = "answering"; S.answer = null; S.grade = null;
       fx = ""; freshQ = true; gained = 0; lostHeart = false;
-      if (isRage() && !S.raged) { S.raged = true; banner("😡", `${disease} هاج! آخر ٣ ضربات`, "hot"); app.playSound("wrong"); }
+      squadCallout = null;
+      const remaining = S.queue.length - S.index;
+      if (isRage() && !S.raged) {
+        S.raged = true;
+        banner("😡", `ميمي: ${disease} هاج! آخر ٣ ضربات`, "hot", "mimi");
+        setCallout("mimi", "excited", getLead("mimi").gameLines.rage);
+        app.playSound("wrong");
+      } else if (!isCalm() && !S.inRetry && S.queue.length >= 5 && (remaining === 2 || remaining === 1)) {
+        const sp = pickSpeaker(companionId, ["loka", "mimi", "toto"]);
+        setCallout(sp, "excited", squad.drawGameLine(sp, "finalStretch", {
+          combo: S.combo, patient: patient.name, disease,
+          left: remaining === 1 ? "آخر سؤال" : "آخر سؤالين"
+        }));
+      }
       save(); renderStep(); window.scrollTo({ top: 0, behavior: "smooth" });
     }
 
@@ -388,7 +535,7 @@ export function createStudyRunner(app) {
       openModal({
         title: `💔 ${patient.name} تعب جدًا`,
         panelClass: "levelup-panel",
-        bodyHtml: `<div class="levelup"><div class="mascot-bob">${mascot("sad", 118)}</div><h2>لسه نقدر ننقذه!</h2><p class="text-sm text-muted">تحب تكمّل إزاي؟</p><div class="stack mt-4"><button type="button" class="btn btn-primary btn-block" id="study-continue-free">∞ كمّل من غير قلوب</button><button type="button" class="btn btn-secondary btn-block" id="study-restart-fresh">🔁 ابدأ الحالة من جديد</button><button type="button" class="btn btn-outline btn-block" id="study-end-now">إنهاء وحفظ النتيجة</button></div></div>`,
+        bodyHtml: `<div class="levelup"><div class="mascot-bob">${squad.renderMascot("toto", "sad", 116)}</div><h2>توتو: لسه نقدر ننقذه!</h2><p class="text-sm text-muted">متستسلمش يا دكتور، تحب تكمّل إزاي؟</p><div class="stack mt-4"><button type="button" class="btn btn-primary btn-block" id="study-continue-free">∞ كمّل من غير قلوب</button><button type="button" class="btn btn-secondary btn-block" id="study-restart-fresh">🔁 ابدأ الحالة من جديد</button><button type="button" class="btn btn-outline btn-block" id="study-end-now">إنهاء وحفظ النتيجة</button></div></div>`,
         onMount: (close) => {
           document.getElementById("study-continue-free").onclick = () => { S.unlimited = true; close(); proceed(); };
           document.getElementById("study-restart-fresh").onclick = () => { close(); restart(); };
@@ -462,9 +609,10 @@ export function createStudyRunner(app) {
           : `أحسن جولة ليك ${previousBest} XP. اكسرها عشان رصيدك يزيد.`;
       container.innerHTML = `<div class="study-wrap study-wrap-end"><div class="card study-summary animate-in">
         <div class="study-end-patient ${cured ? "cured" : ""}">${patient.emoji}</div>
+        <div class="squad-celebrate study-end-squad">${squad.squadRowHtml({ activeId: companionId, mood: cured ? "excited" : "happy", size: 54 })}</div>
         <div class="study-stars" aria-label="${stars} من 3 نجوم">${[1, 2, 3].map((n) => `<span class="study-star ${n <= stars ? "on" : ""}" style="--d:${n * 260}ms">★</span>`).join("")}</div>
         <h1 class="study-rank-title">${esc(headline)}</h1>
-        <p class="study-rank-line">${esc(line)}</p>
+        <p class="study-rank-line">${esc(cured ? getLead(companionId).gameLines.win : line)}</p>
         <div class="study-ring" style="--pct:${pct}"><div class="study-ring-inner"><strong id="sum-acc">${pct}%</strong><span>دقة أول محاولة</span></div></div>
         <p class="page-subtitle mb-2">${esc(examTitle)}</p>
         <div class="study-summary-stats">
@@ -499,13 +647,25 @@ export function createStudyRunner(app) {
       const health = maxHearts > 0 && !S.unlimited ? S.hearts / maxHearts : 1;
       const mood = hp === 0 ? "cured" : health > 0.6 ? "ok" : health > 0.2 ? "tired" : "sick";
       const moodText = { cured: "خف! 🎉", ok: "متماسك", tired: "تعبان", sick: "حالته حرجة" }[mood];
+      const bossState = hp === 0 ? "dead" : isRage() ? "rage" : "idle";
       const hearts = maxHearts === 0 ? "" : S.unlimited ? `<span class="study-hearts unlimited">∞ ❤️</span>`
         : `<span class="study-hearts" aria-label="القلوب المتبقية ${S.hearts}">${Array.from({ length: maxHearts }, (_, i) => `<span class="study-heart ${i < S.hearts ? "full" : "lost"}">${i < S.hearts ? "❤️" : "🖤"}</span>`).join("")}</span>`;
-      return `<div class="battle ${isRage() ? "rage" : ""} ${fx ? `fx-${fx}` : ""}">
-        <div class="battle-side patient mood-${mood}"><div class="battle-sprite">${patient.emoji}</div><strong>${esc(patient.name)}</strong><small>${moodText}</small>${hearts}</div>
-        <div class="battle-vs">${fx === "crit" ? "💥" : fx === "hit" ? "💉" : fx === "attack" ? "⚡" : "🩺"}</div>
-        <div class="battle-side foe"><div class="battle-sprite">${hp === 0 ? "💫" : "🦠"}</div><strong>${esc(disease)}</strong>
-          <div class="battle-hp" role="progressbar" aria-label="دم المرض" aria-valuenow="${hp}" aria-valuemin="0" aria-valuemax="100"><div style="width:${hp}%"></div></div><small>${isRage() ? "😡 هايج" : `دم المرض ${hp}%`}</small></div>
+      return `<div class="battle battle-deluxe ${isRage() ? "rage" : ""} ${fx ? `fx-${fx}` : ""}" style="--v-color:${diseaseTheme.main};--v-glow:${diseaseTheme.glow}">
+        <div class="battle-side patient mood-${mood}">
+          <div class="battle-podium patient-podium"><div class="battle-sprite">${patient.emoji}</div></div>
+          <strong>${esc(patient.name)}</strong>
+          <small class="battle-status-pill status-${mood}">${moodText}</small>
+          ${hearts}
+        </div>
+        <div class="battle-center">
+          <div class="battle-vs">${fx === "crit" ? "💥" : fx === "hit" ? "⚡" : fx === "attack" ? "🛡️" : "VS"}</div>
+        </div>
+        <div class="battle-side foe">
+          <div class="battle-podium foe-podium"><div class="battle-sprite vb-wrap">${virusBossSvg(diseaseTheme, bossState, 66)}</div></div>
+          <strong>${esc(disease)}</strong>
+          <div class="battle-hp" role="progressbar" aria-label="دم المرض" aria-valuenow="${hp}" aria-valuemin="0" aria-valuemax="100"><div style="width:${hp}%"></div></div>
+          <small class="battle-status-pill ${isRage() ? "status-sick" : "status-foe"}">${isRage() ? "هايج! احذر" : `دم المرض ${hp}%`}</small>
+        </div>
       </div>`;
     }
 
@@ -547,29 +707,61 @@ export function createStudyRunner(app) {
       if (S.phase === "checking") return `<div class="study-drawer state-checking"><div class="study-drawer-inner" style="justify-content:center;gap:14px;"><div class="spinner" style="width:28px;height:28px;"></div><strong>جاري تصحيح AI...</strong></div></div>`;
       if (S.phase === "await_self") return `<div class="study-drawer state-partial"><div class="study-drawer-inner study-drawer-col"><div class="study-fb-body"><strong>قارن إجابتك بالإجابة النموذجية</strong>${correctAnswerHtml(q, S.grade)}${explain}</div><div class="self-grade-group"><button type="button" class="self-grade-btn active-full" data-st-rate="1">✓ صح كاملة</button><button type="button" class="self-grade-btn active-partial" data-st-rate="0.5">◐ صح جزئي</button><button type="button" class="self-grade-btn active-zero" data-st-rate="0">✕ غلط، هعيدها</button></div></div></div>`;
       const st = S.grade?.status || "wrong";
-      const title = st === "correct"
+      const fbCharId = squadCallout?.charId || (st === "correct" ? (S.combo >= 3 ? "mimi" : companionId) : st === "partial" ? "pino" : "toto");
+      const fbChar = getLead(fbCharId);
+      const fbMood = squadCallout?.mood || (st === "correct" ? (S.combo >= 3 ? "excited" : "cheer") : st === "partial" ? "think" : "sad");
+      const title = squadCallout?.text || (st === "correct"
         ? S.grade._assisted ? "صح بمساعدة، هتقابلك تاني 👀" : entry().isRetry ? pickRand(PRAISE_RETRY) : S.combo >= 3 ? `${pickRand(PRAISE_COMBO)} (×${S.combo})` : pickRand(PRAISE_OK)
-        : st === "partial" ? "ضربة جزئية" : S.grade?._skipped ? "تم التخطي" : pickRand(PRAISE_WRONG);
+        : st === "partial" ? "ضربة جزئية" : S.grade?._skipped ? "تم التخطي" : pickRand(PRAISE_WRONG));
       const chips = `${gained > 0 ? `<span class="study-gain-chip">+${gained} XP</span>` : ""}${lostHeart ? `<span class="study-gain-chip loss">−1 ❤️</span>` : ""}`;
       const last = S.index >= S.queue.length - 1;
       const label = !last ? "السؤال التالي ←" : S.retry.length ? `جولة الأخطاء (${S.retry.length}) ←` : "عرض النتيجة ←";
-      return `<div class="study-drawer state-${st === "correct" ? "correct" : st === "partial" ? "partial" : "wrong"} animate-drawer"><div class="study-drawer-inner study-drawer-fb"><div class="study-fb-body"><div class="study-fb-head"><div class="study-fb-badge">${st === "correct" ? "✓" : st === "partial" ? "◐" : "✕"}</div><div class="study-fb-mascot">${mascot(st === "correct" ? "cheer" : st === "partial" ? "think" : "sad", 48)}</div><h3 class="study-fb-title">${esc(title)}</h3>${chips}</div>${correctAnswerHtml(q, S.grade)}${explain}</div><button type="button" class="btn ${st === "correct" ? "btn-success" : "btn-primary"} study-cta" id="st-next-btn">${esc(label)}</button></div></div>`;
+      return `<div class="study-drawer state-${st === "correct" ? "correct" : st === "partial" ? "partial" : "wrong"} animate-drawer"><div class="study-drawer-inner study-drawer-fb"><div class="study-fb-body"><div class="study-fb-head"><div class="study-fb-badge">${st === "correct" ? "✓" : st === "partial" ? "◐" : "✕"}</div><div class="study-fb-mascot">${squad.renderMascot(fbCharId, fbMood, 54)}</div><div class="study-fb-title-wrap"><span class="study-fb-char-tag" style="color:${fbChar.color};">${esc(fbChar.name)} • ${esc(fbChar.role)}</span><h3 class="study-fb-title">${esc(title)}</h3></div>${chips}</div>${correctAnswerHtml(q, S.grade)}${explain}</div><button type="button" class="btn ${st === "correct" ? "btn-success" : "btn-primary"} study-cta" id="st-next-btn">${esc(label)}</button></div></div>`;
     }
 
     function renderIntro(draft) {
+      const lead = getLead(companionId);
       container.innerHTML = `<div class="study-wrap study-wrap-end"><div class="card study-intro animate-in">
         <a href="#/exams" class="btn btn-secondary btn-icon study-intro-close" aria-label="رجوع">${ico("x", "ico-sm")}</a>
-        <div class="battle intro"><div class="battle-side patient mood-tired"><div class="battle-sprite">${patient.emoji}</div></div><div class="battle-vs">🩺</div><div class="battle-side foe"><div class="battle-sprite">🦠</div></div></div>
+        <div class="battle intro battle-deluxe" style="--v-color:${diseaseTheme.main};--v-glow:${diseaseTheme.glow}">
+          <div class="battle-side patient mood-tired"><div class="battle-podium patient-podium"><div class="battle-sprite">${patient.emoji}</div></div></div>
+          <div class="battle-center"><div class="battle-vs">VS</div></div>
+          <div class="battle-side foe"><div class="battle-podium foe-podium"><div class="battle-sprite vb-wrap">${virusBossSvg(diseaseTheme, "idle", 64)}</div></div></div>
+        </div>
         <span class="badge badge-gold">دكتور ضد المرض</span>
         <h1 class="study-intro-title">${esc(patient.name)} محتاجك!</h1>
-        <p class="study-intro-note">عنده <b>${esc(disease)}</b>. جاوب صح عشان تعالجه.</p>
+        <p class="study-intro-note">عنده <b>${esc(disease)}</b>. جاوب صح عشان تعالجه مع شلّة VETRION!</p>
         <p class="page-subtitle">${esc(examTitle)}${subjectLabel ? ` • ${esc(subjectLabel)}` : ""}</p>
-        <div class="study-chips"><span class="study-chip">${total} سؤال</span>${maxHearts ? `<span class="study-chip">❤️ ${maxHearts}</span>` : ""}<span class="study-chip">🩻 × ${MAX_XRAY}</span><span class="study-chip">🧑‍⚕️ × ${MAX_CONSULT}</span></div>
+        <div class="study-companion-section">
+          <span class="text-xs fw-bold text-muted">اختر رفيقك الأساسي في المعركة (والباقي هيساعدوك!)</span>
+          ${squad.squadPickerHtml(companionId)}
+          <div class="study-intro-say" id="study-intro-say" style="--m-color:${lead.color};--m-soft:${lead.soft}">
+            <strong id="study-intro-say-name">${esc(lead.name)}:</strong> <span id="study-intro-say-text">${esc(lead.gameLines.start)}</span>
+          </div>
+        </div>
+        <div class="study-chips"><span class="study-chip">${total} سؤال</span>${maxHearts ? `<span class="study-chip">❤️ ${maxHearts}</span>` : ""}<span class="study-chip">${xrayIconSvg(15)} أشعة بينو × ${MAX_XRAY}</span><span class="study-chip">🦉 استشارة × ${MAX_CONSULT}</span></div>
         <label class="study-calm"><input type="checkbox" id="study-calm" ${isCalm() ? "checked" : ""}/> <span>🧘 وضع هادي (من غير معركة ولا قلوب)</span></label>
         <button type="button" class="btn btn-secondary study-help-link" id="study-help-open">❓ إزاي بتلعب؟</button>
         ${draft ? `<button type="button" class="btn btn-primary btn-block study-cta study-start-btn" id="study-resume">كمّل العلاج (سؤال ${draft.index + 1}/${draft.queue.length})</button><button type="button" class="btn btn-outline btn-block" id="study-start">ابدأ الحالة من الأول</button>`
           : `<button type="button" class="btn btn-primary btn-block study-cta study-start-btn" id="study-start">يلا نعالج</button>`}
       </div></div>`;
+      container.querySelectorAll("[data-study-companion]").forEach((btn) => {
+        btn.onclick = () => {
+          companionId = squad.setActiveMascotId(btn.dataset.studyCompanion);
+          const m = getLead(companionId);
+          container.querySelectorAll("[data-study-companion]").forEach((c) => {
+            const act = c.dataset.studyCompanion === companionId;
+            c.classList.toggle("active", act);
+            const art = c.querySelector(".squad-pick-art");
+            if (art) art.innerHTML = squad.renderMascot(c.dataset.studyCompanion, act ? "cheer" : "happy", 58);
+          });
+          const sayBox = container.querySelector("#study-intro-say");
+          if (sayBox) { sayBox.style.setProperty("--m-color", m.color); sayBox.style.setProperty("--m-soft", m.soft); }
+          container.querySelector("#study-intro-say-name").textContent = `${m.name}:`;
+          container.querySelector("#study-intro-say-text").textContent = m.gameLines.start;
+          app.playSound("partial");
+        };
+      });
       container.querySelector("#study-calm").onchange = (e) => setCalm(e.target.checked);
       container.querySelector("#study-help-open").onclick = () => openHelp(maxHearts);
       container.querySelector("#study-start").onclick = () => { clearDraft(); begin(freshState()); };
@@ -577,7 +769,8 @@ export function createStudyRunner(app) {
     }
 
     function begin(state) {
-      S = state; started = true; startedAt = Date.now(); freshQ = true; fx = "";
+      S = state; wrongStreak = 0; squad.resetGameDialogueDecks();
+      started = true; startedAt = Date.now(); freshQ = true; fx = "";
       save(); renderStep();
     }
 
@@ -604,15 +797,16 @@ export function createStudyRunner(app) {
           <button type="button" class="btn btn-secondary btn-icon" id="st-help-btn" aria-label="شرح اللعبة">؟</button>
           <button type="button" class="btn btn-secondary btn-icon" id="st-sound-btn" aria-label="الصوت">${app.getSound() ? "🔊" : "🔇"}</button></div>
         ${arenaHtml()}
+        ${!isCalm() && squadCallout && S.phase === "answering" ? `<div class="study-callout animate-in" style="--m-color:${getLead(squadCallout.charId).color};--m-soft:${getLead(squadCallout.charId).soft}">${squad.renderMascot(squadCallout.charId, squadCallout.mood, 44)}<div><strong>${esc(getLead(squadCallout.charId).name)}</strong><span>${esc(squadCallout.text)}</span></div></div>` : ""}
         <div class="study-stage ${fresh && !isCalm() ? "stagger" : ""}">${retry ? `<div class="study-retry-banner">🔁 سؤال للمراجعة</div>` : ""}
           ${item.passage ? `<details class="card study-passage-box" ${passageOpen ? "open" : ""}><summary class="study-passage-summary">${esc(item.passageTitle)}</summary>${pImg ? `<img src="${esc(pImg)}" alt="" style="max-width:100%;max-height:220px;border-radius:12px;margin:0.75rem 0;" />` : ""}<div class="passage-body mt-2" dir="${detectTextDirection(item.passage)}">${esc(item.passage)}</div></details>` : ""}
           <div class="card study-q-card ${fresh ? "animate-in" : ""}">
             <div class="flex-between mb-3"><div class="flex-row flex-wrap"><span class="study-q-num">${esc(item.label)}</span>${app.qTypeBadge(q.type)}</div>
               <div class="flex-row" style="gap:8px;">
-                ${answering && canXray(q) ? `<button type="button" class="study-lifeline" id="st-xray">🩻 أشعة <small>×${S.xray}</small></button>` : ""}
-                ${answering && canConsult(q) ? `<button type="button" class="study-lifeline" id="st-consult">🧑‍⚕️ زميل <small>×${S.consult}</small></button>` : ""}
+                ${answering && canXray(q) ? `<button type="button" class="study-lifeline study-lifeline-xray" id="st-xray">${xrayIconSvg(16)} <span>أشعة بينو</span> <small>×${S.xray}</small></button>` : ""}
+                ${answering && canConsult(q) ? `<button type="button" class="study-lifeline" id="st-consult">🦉 <span>استشارة بينو</span> <small>×${S.consult}</small></button>` : ""}
               </div></div>
-            ${hint ? `<div class="study-hint" dir="auto">🧑‍⚕️ ${esc(hint)}</div>` : ""}
+            ${hint ? `<div class="study-hint" dir="auto">🦉 ${esc(hint)}</div>` : ""}
             <h2 class="study-q-title" dir="${detectTextDirection(q.q)}">${esc(q.q)}</h2>
             ${img ? `<img src="${esc(img)}" alt="" class="study-q-img" />` : ""}
             ${controlHtml(q)}

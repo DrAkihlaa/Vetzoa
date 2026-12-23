@@ -3,46 +3,70 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
-  <meta name="theme-color" content="#14c9a0" />
+  <meta name="theme-color" content="#0B1224" />
   <meta name="apple-mobile-web-app-capable" content="yes" />
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
-  <meta name="apple-mobile-web-app-title" content="الأخلّاء" />
-  <title>AKHILLA | الأخلّاء — كلية الطب البيطري</title>
-  <link rel="manifest" href="./manifest.json?v=20261216b" />
-  <link rel="icon" type="image/png" href="./icon-192.png?v=20261216" />
-  <link rel="apple-touch-icon" href="./icon-192.png?v=20261216" />
+  <meta name="apple-mobile-web-app-title" content="VETRION" />
+  <title>VETRION — كلية الطب البيطري</title>
+  <link rel="manifest" href="./manifest.json?v=vetrion1" />
+  <link rel="icon" type="image/png" href="./icon-192.png?v=vetrion1" />
+  <link rel="apple-touch-icon" href="./icon-192.png?v=vetrion1" />
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Amiri:wght@400;700&family=Baloo+Bhaijaan+2:wght@500;600;700;800&family=Cairo:wght@400;600;700;800;900&family=Nunito:wght@600;700;800;900&display=swap" rel="stylesheet" />
-  <link rel="stylesheet" href="./styles.css?v=20270120" />
+  <link rel="stylesheet" href="./styles.css?v=vetrion1" />
 </head>
 <body>
-  <!-- 1. شاشة التحميل الإسلامية الفاخرة -->
+  <!-- 1. شاشة التحميل الإسلامية الفاخرة — VETRION -->
   <div id="splash-screen" class="splash-overlay" aria-label="جاري التحميل">
     <div class="splash-pattern"></div>
-    <div class="splash-glow splash-glow-1"></div>
-    <div class="splash-glow splash-glow-2"></div>
+    <div class="splash-orb orb-mint"></div>
+    <div class="splash-orb orb-indigo"></div>
+    <svg class="splash-ecg" viewBox="0 0 1200 120" preserveAspectRatio="none" aria-hidden="true">
+      <path d="M0 60 H420 L455 60 L475 26 L500 96 L525 18 L550 86 L570 60 H1200" fill="none" stroke="url(#splEcg)" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"/>
+      <defs><linearGradient id="splEcg" x1="0" y1="0" x2="1" y2="0"><stop offset="0%" stop-color="#0ce3b6" stop-opacity="0"/><stop offset="45%" stop-color="#0ce3b6" stop-opacity=".8"/><stop offset="60%" stop-color="#4768f5" stop-opacity=".8"/><stop offset="100%" stop-color="#4768f5" stop-opacity="0"/></linearGradient></defs>
+    </svg>
 
     <div class="splash-content">
       <div class="splash-bismillah">﷽</div>
 
-      <div class="splash-emblem">
-        <div class="splash-ring"></div>
-        <img src="./icon-192.png?v=20261216" alt="شعار الأخلّاء" class="splash-icon" />
+      <div class="splash-hero-row">
+        <div class="splash-emblem">
+          <div class="splash-ring"></div>
+          <div class="splash-ring-orbit"></div>
+          <img src="./icon-192.png?v=vetrion1" alt="شعار VETRION" class="splash-icon" />
+        </div>
+        <div class="splash-brand-block">
+          <h1 class="splash-title">VETRION <span>| فيتريون</span></h1>
+          <p class="splash-faculty">كلية الطب البيطري — جامعة القاهرة</p>
+          <div class="splash-feature-pills">
+            <span class="sp-pill">محاضرات ذكية</span>
+            <span class="sp-pill">وضع اللعبة</span>
+            <span class="sp-pill">لائحة الشرف</span>
+          </div>
+        </div>
       </div>
 
-      <h1 class="splash-title">AKHILLA <span>| الأخلّاء</span></h1>
-      <p class="splash-faculty">كلية الطب البيطري — جامعة القاهرة</p>
+      <div class="splash-cards-grid">
+        <div class="splash-dhikr-card">
+          <div class="splash-dhikr-badge">نفحات إيمانية</div>
+          <p id="splash-dhikr-text" class="splash-dhikr-text">﴿ وَقُل رَّبِّ زِدْنِي عِلْمًا ﴾</p>
+          <span id="splash-dhikr-sub" class="splash-dhikr-sub">اللهم علمنا ما ينفعنا وانفعنا بما علمتنا</span>
+        </div>
 
-      <div class="splash-dhikr-card">
-        <div class="splash-dhikr-badge">نفحات إيمانية</div>
-        <p id="splash-dhikr-text" class="splash-dhikr-text">﴿ وَقُل رَّبِّ زِدْنِي عِلْمًا ﴾</p>
-        <span id="splash-dhikr-sub" class="splash-dhikr-sub">اللهم علمنا ما ينفعنا وانفعنا بما علمتنا</span>
+        <div id="splash-squad-greet" class="splash-squad-greet">
+          <div class="splash-squad-badge">شِلّة VETRION</div>
+          <div id="splash-squad-stage" class="splash-squad-stage" aria-hidden="true">🐶 🐱 🦉 🐰</div>
+          <span id="splash-squad-line">لوكا وميمي وبينو وتوتو مستنيينك جوه يا دكتور!</span>
+        </div>
       </div>
 
       <div class="splash-loader-wrap">
-        <div class="splash-loader-bar"><div class="splash-loader-fill"></div></div>
-        <span class="splash-loader-label">جاري تجهيز منصتك التعليمية...</span>
+        <div class="splash-loader-meta">
+          <span id="splash-loader-label" class="splash-loader-label">جاري تجهيز محاضراتك والملخصات...</span>
+          <strong id="splash-loader-pct" class="splash-loader-pct">0%</strong>
+        </div>
+        <div class="splash-loader-bar"><div id="splash-loader-fill" class="splash-loader-fill"></div></div>
       </div>
     </div>
   </div>
@@ -52,21 +76,21 @@
     <div class="install-card animate-in">
       <div class="install-header-badge">تطبيق ويب متقدم (PWA)</div>
       <div class="install-logo-wrap">
-        <img src="./icon-192.png?v=20261216" alt="تطبيق الأخلّاء" />
+        <img src="./icon-192.png?v=vetrion1" alt="تطبيق VETRION" />
       </div>
-      <h2 id="install-gate-title">يجب تثبيت تطبيق الأخلّاء أولاً</h2>
+      <h2 id="install-gate-title">يجب تثبيت تطبيق VETRION أولاً</h2>
       <p class="install-desc">
-        لضمان أفضل سرعة وتجربة مذاكرة متكاملة، يعمل موقع <strong>الأخلّاء</strong> كتطبيق مثبت على جهازك وليس من داخل تبويب المتصفح العادي.
+        لضمان أفضل سرعة وتجربة مذاكرة متكاملة، يعمل موقع <strong>VETRION</strong> كتطبيق مثبت على جهازك وليس من داخل تبويب المتصفح العادي.
       </p>
 
       <button type="button" id="pwa-install-btn" class="btn btn-primary btn-block install-main-btn hidden">
-        تثبيت تطبيق الأخلّاء الآن
+        تثبيت تطبيق VETRION الآن
       </button>
 
       <div class="install-steps-box">
         <div class="install-step-item">
           <span class="install-step-tag">أندرويد (Chrome)</span>
-          <p>اضغط على زر <strong>تثبيت تطبيق الأخلّاء الآن</strong> بالأعلى، أو افتح قائمة المتصفح <strong>(⋮)</strong> واختر <strong>تثبيت التطبيق / Install App</strong>.</p>
+          <p>اضغط على زر <strong>تثبيت تطبيق VETRION الآن</strong> بالأعلى، أو افتح قائمة المتصفح <strong>(⋮)</strong> واختر <strong>تثبيت التطبيق / Install App</strong>.</p>
         </div>
         <div class="install-step-item">
           <span class="install-step-tag">آيفون (Safari)</span>
@@ -79,7 +103,7 @@
       </div>
 
       <div class="install-footer-note">
-        <span>بعد التثبيت، افتح أيقونة <strong>«الأخلّاء»</strong> من الشاشة الرئيسية أو سطح المكتب للدخول مباشرة.</span>
+        <span>بعد التثبيت، افتح أيقونة <strong>«VETRION»</strong> من الشاشة الرئيسية أو سطح المكتب للدخول مباشرة.</span>
         <button type="button" id="pwa-recheck-btn" class="btn btn-secondary btn-sm mt-2">لقد قمت بالتثبيت — تحديث الحالة</button>
       </div>
     </div>

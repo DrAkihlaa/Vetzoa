@@ -1,14 +1,15 @@
-const CACHE_NAME = "akhilla-pwa-v26";
+const CACHE_NAME = "vetrion-pwa-v46";
 const STATIC_ASSETS = [
   "./",
   "./index.html",
-  "./styles.css?v=20270120",
+  "./styles.css?v=vetrion1",
   "./app.js",
+  "./mascots.js",
   "./exam-engine.js",
   "./study-game.js",
-  "./manifest.json?v=20261216b",
-  "./icon-192.png?v=20261216",
-  "./icon-512.png?v=20261216"
+  "./manifest.json?v=vetrion1",
+  "./icon-192.png?v=vetrion1",
+  "./icon-512.png?v=vetrion1"
 ];
 
 self.addEventListener("install", (event) => {

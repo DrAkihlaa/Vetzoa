@@ -1,7 +1,7 @@
 /**
- * AKHILLA | الأخلّاء — Complete Flagship Edition (app.js)
+ * VETRION — Complete Flagship Edition (app.js)
  * Features: Mandatory PWA Install Gate, Islamic Splash Screen, Profile Avatars,
- * Honor Roll Leaderboard, Akhilla Family Directory, Multi-Resource Cinema Player & MCQ Exams.
+ * Honor Roll Leaderboard, VETRION Family Directory, Multi-Resource Cinema Player & MCQ Exams.
  */
 
 import { initializeApp, deleteApp } from "https://www.gstatic.com/firebasejs/13.5.0/firebase-app.js";
@@ -55,6 +55,12 @@ import {
   AI_PROMPT_GENERATE_TEMPLATE
 } from "./exam-engine.js";
 import { createStudyRunner } from "./study-game.js";
+import {
+  MASCOTS, MASCOT_IDS, AUTH_DIALOGUES,
+  getMascot, getActiveMascotId, setActiveMascotId,
+  getGreetingLine, getSmartGreeting, drawHomeLine, pickRandom, renderMascot, squadRowHtml, squadPickerHtml,
+  drawGameLine, resetGameDialogueDecks
+} from "./mascots.js";
 
 /* =========================================================
    1. Firebase Initialization
@@ -98,6 +104,49 @@ function initSplashScreen() {
     return;
   }
 
+  const squadStage = document.getElementById("splash-squad-stage");
+  if (squadStage) {
+    squadStage.innerHTML = MASCOT_IDS.map((id, i) =>
+      `<span class="splash-mini-m" style="--d:${i * -0.28}s">${renderMascot(id, "excited", 54)}</span>`
+    ).join("");
+  }
+
+  const squadLineEl = document.getElementById("splash-squad-line");
+  if (squadLineEl) {
+    const cid = getActiveMascotId();
+    const cm = getMascot(cid);
+    squadLineEl.textContent = `${cm.name}: ${drawHomeLine(cid, "tap")}`;
+  }
+
+  const labelEl = document.getElementById("splash-loader-label");
+  const pctEl = document.getElementById("splash-loader-pct");
+  const fillEl = document.getElementById("splash-loader-fill");
+  const statusSteps = [
+    "جاري تجهيز محاضراتك والملخصات...",
+    "لوكا وميمي وبينو وتوتو بيستعدوا...",
+    "تفعيل وضع اللعبة ونظام الـ XP...",
+    "كل حاجة جاهزة يا دكتور!"
+  ];
+  let sIdx = 0;
+  if (labelEl) {
+    labelEl.textContent = statusSteps[0];
+    const stepTimer = setInterval(() => {
+      if (splashHidden || !labelEl.isConnected) return clearInterval(stepTimer);
+      sIdx = Math.min(statusSteps.length - 1, sIdx + 1);
+      labelEl.textContent = statusSteps[sIdx];
+    }, 1050);
+  }
+  const startMs = performance.now();
+  const durMs = 3800;
+  const tickPct = (now) => {
+    if (splashHidden) return;
+    const p = Math.min(100, Math.round(((now - startMs) / durMs) * 100));
+    if (pctEl) pctEl.textContent = `${p}%`;
+    if (fillEl) fillEl.style.width = `${Math.max(8, p)}%`;
+    if (p < 100) requestAnimationFrame(tickPct);
+  };
+  requestAnimationFrame(tickPct);
+
   let idx = Math.floor(Math.random() * ISLAMIC_PHRASES.length);
   if (textEl && subEl) {
     textEl.textContent = ISLAMIC_PHRASES[idx].text;
@@ -116,7 +165,7 @@ function initSplashScreen() {
   setTimeout(() => {
     splashMinPassed = true;
     maybeHideSplash();
-  }, 2400);
+  }, 3800);
 }
 
 function maybeHideSplash() {
@@ -159,7 +208,7 @@ function initPwaInstallGate() {
   recheckBtn?.addEventListener("click", () => {
     syncGate();
     if (!isAppInstalled()) {
-      toast("لم يتم فتح التطبيق من الأيقونة المثبتة بعد — افتح تطبيق الأخلّاء من الشاشة الرئيسية.", "warning");
+      toast("لم يتم فتح التطبيق من الأيقونة المثبتة بعد — افتح تطبيق VETRION من الشاشة الرئيسية.", "warning");
     }
   });
 
@@ -191,7 +240,7 @@ function initPwaInstallGate() {
    3. Crisp Vector Icon Library & Avatar Helper
    ========================================================= */
 const ICONS = {
-  logo: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2L2 7l10 5 10-5-10-5z"/><path d="M2 17l10 5 10-5"/><path d="M2 12l10 5 10-5"/></svg>`,
+  logo: `<svg viewBox="0 0 36 36" fill="none" aria-hidden="true"><path d="M4 6h6l8 22L26 6h6L21 31h-6L4 6z" fill="#4768F5"/><path d="M10 6l8 19 8-19" stroke="#0CE3B6" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"/><path d="M11 19h3.2l1.8-4.5 2.2 8 1.8-3.5H25" stroke="#0CE3B6" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/><circle cx="18" cy="11.2" r="1.8" fill="#0CE3B6"/><circle cx="14.9" cy="8.8" r="1" fill="#0CE3B6"/><circle cx="17" cy="7.3" r="1" fill="#0CE3B6"/><circle cx="19" cy="7.3" r="1" fill="#0CE3B6"/><circle cx="21.1" cy="8.8" r="1" fill="#0CE3B6"/></svg>`,
   dashboard: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="7" height="9" rx="2"/><rect x="14" y="3" width="7" height="5" rx="2"/><rect x="14" y="12" width="7" height="9" rx="2"/><rect x="3" y="16" width="7" height="5" rx="2"/></svg>`,
   book: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 19.5v-15A2.5 2.5 0 0 1 6.5 2H20v20H6.5a2.5 2.5 0 0 1 0-5H20"/></svg>`,
   exam: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 11l3 3L22 4"/><path d="M21 12v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11"/></svg>`,
@@ -372,7 +421,7 @@ const EXAM_TYPES = {
 
 const DICT = {
   ar: {
-    shortName: "الأخلّاء",
+    shortName: "منصة الطب البيطري",
     tagline: "نتعلم معًا، نتطور معًا، ونصل معًا.",
     faculty: "كلية الطب البيطري — جامعة القاهرة",
     save: "حفظ",
@@ -412,7 +461,7 @@ const DICT = {
     exams: "الاختبارات",
     examsFull: "بنك الاختبارات",
     leaderboard: "لائحة الشرف",
-    family: "عائلة الأخلّاء",
+    family: "عائلة VETRION",
     practical: "المعمل الرقمي",
     profile: "حسابي",
     adminOverview: "لوحة الإدارة",
@@ -513,7 +562,7 @@ const DICT = {
     statuses: { pending: "قيد المراجعة", approved: "معتمد", rejected: "مرفوض", suspended: "موقوف" }
   },
   en: {
-    shortName: "AKHILLA",
+    shortName: "Vet Platform",
     tagline: "Learn together, grow together, and achieve together.",
     faculty: "Faculty of Veterinary Medicine — Cairo University",
     save: "Save",
@@ -553,7 +602,7 @@ const DICT = {
     exams: "Exams",
     examsFull: "Exams Bank",
     leaderboard: "Honor Roll",
-    family: "Akhilla Family",
+    family: "VETRION Family",
     practical: "Digital Lab",
     profile: "Profile",
     adminOverview: "Admin Overview",
@@ -816,35 +865,38 @@ async function awardXp(points, activityTitle = null) {
 /* =========================================================
    6. Shared UI Helpers
    ========================================================= */
-/* ---- Mascot "أخيل": original vet-dog with a graduation cap ---- */
-function mascot(mood = "happy", size = 110, extraClass = "") {
-  const eyes = mood === "cheer"
-    ? `<path d="M38 64q7-9 14 0M68 64q7-9 14 0" stroke="#2b2b2b" stroke-width="4" fill="none" stroke-linecap="round"/>`
-    : `<ellipse cx="45" cy="63" rx="5.2" ry="6.8" fill="#2b2b2b"/><ellipse cx="75" cy="63" rx="5.2" ry="6.8" fill="#2b2b2b"/><circle cx="46.8" cy="60.6" r="1.9" fill="#fff"/><circle cx="76.8" cy="60.6" r="1.9" fill="#fff"/>`;
-  const brows = mood === "think"
-    ? `<path d="M37 51q8-6 16-2M67 48q8-3 16 2" stroke="#6b4a33" stroke-width="3" fill="none" stroke-linecap="round"/>`
-    : mood === "sad"
-      ? `<path d="M38 53l14-5M68 48l14 5" stroke="#6b4a33" stroke-width="3" fill="none" stroke-linecap="round"/>`
-      : "";
-  const mouth = mood === "cheer"
-    ? `<path d="M50 83q10 18 20 0z" fill="#7a2e3a"/><ellipse cx="60" cy="89.5" rx="5.5" ry="3.4" fill="#ff7a8a"/>`
-    : mood === "sad"
-      ? `<path d="M51 90q9-8 18 0" stroke="#3b2a22" stroke-width="3.4" fill="none" stroke-linecap="round"/><path d="M82 70q3.5 5 0 8.5q-3.5-3.5 0-8.5z" fill="#7fd3ff"/>`
-      : `<path d="M51 84q9 9 18 0" stroke="#3b2a22" stroke-width="3.4" fill="none" stroke-linecap="round"/>`;
-  return `<svg class="mascot ${esc(extraClass)}" viewBox="0 0 120 120" width="${size}" height="${size}" aria-hidden="true">
-    <path d="M26 40C8 42 4 80 22 88c12 3 18-22 14-42z" fill="#8a5a3c"/>
-    <path d="M94 40c18 2 22 40 4 48-12 3-18-22-14-42z" fill="#8a5a3c"/>
-    <ellipse cx="60" cy="70" rx="38" ry="35" fill="#fff1d6" stroke="#e6cfa3" stroke-width="3"/>
-    <ellipse cx="60" cy="84" rx="19" ry="14" fill="#fff"/>
-    ${eyes}${brows}
-    <ellipse cx="60" cy="76" rx="7.5" ry="5.2" fill="#3b2a22"/>
-    <circle cx="58" cy="74.5" r="1.6" fill="#fff" opacity=".7"/>
-    ${mouth}
-    <circle cx="33" cy="76" r="5.5" fill="#ffb3b3" opacity=".65"/><circle cx="87" cy="76" r="5.5" fill="#ffb3b3" opacity=".65"/>
-    <path d="M28 38L60 22l32 16-32 17z" fill="#0a8a70"/>
-    <path d="M42 46v11c11 7 25 7 36 0V46L60 54z" fill="#10b595"/>
-    <path d="M92 38v15" stroke="#ffc800" stroke-width="3.2" stroke-linecap="round"/><circle cx="92" cy="56" r="4" fill="#ffc800"/>
-  </svg>`;
+/* ---- Cute Vet Squad: لوكا (الاسم المودرن بدل أخيل)، ميمي، بينو، توتو ---- */
+function mascot(mood = "happy", size = 110, extraClass = "", charId = null) {
+  return renderMascot(charId || getActiveMascotId(), mood, size, extraClass);
+}
+
+function bindAuthSquad(root) {
+  const bubble = root.querySelector("#auth-squad-speech");
+  const nameTag = root.querySelector("#auth-squad-name");
+  const chips = [...root.querySelectorAll("[data-pick-mascot]")];
+  if (!bubble || !chips.length) return;
+  let idx = 0;
+  const show = (i) => {
+    const d = AUTH_DIALOGUES[i % AUTH_DIALOGUES.length];
+    const m = getMascot(d.id);
+    if (nameTag) { nameTag.textContent = `${m.name} • ${m.role}`; nameTag.style.color = m.color; }
+    bubble.textContent = d.text;
+    chips.forEach((c) => c.classList.toggle("active", c.dataset.pickMascot === d.id));
+  };
+  chips.forEach((c) => {
+    c.onclick = () => {
+      const i = AUTH_DIALOGUES.findIndex((d) => d.id === c.dataset.pickMascot);
+      idx = i >= 0 ? i : 0;
+      setActiveMascotId(c.dataset.pickMascot);
+      show(idx);
+    };
+  });
+  show(0);
+  const timer = setInterval(() => {
+    if (!bubble.isConnected) return clearInterval(timer);
+    idx = (idx + 1) % AUTH_DIALOGUES.length;
+    show(idx);
+  }, 4200);
 }
 
 /* ---- Daily streak engine ---- */
@@ -878,9 +930,19 @@ function activeStreak(stats = {}) {
   if (!last) return 0;
   return last === dayKey() || last === yesterdayKey() ? Number(stats?.streak || 0) : 0;
 }
+let _flSeq = 0;
+function vetFlameSvg(size = 18, cold = false) {
+  const id = `vf${++_flSeq}`;
+  const fill = cold ? "currentColor" : `url(#${id})`;
+  return `<svg class="vet-flame ${cold ? "is-cold" : ""}" viewBox="0 0 24 24" width="${size}" height="${size}" aria-hidden="true">
+    ${cold ? "" : `<defs><linearGradient id="${id}" x1="0" y1="1" x2="1" y2="0"><stop offset="0%" stop-color="#4768F5"/><stop offset="55%" stop-color="#0CE3B6"/><stop offset="100%" stop-color="#8CFFEA"/></linearGradient></defs>`}
+    <path d="M12.6 2.2c.4 3.1-1.3 5.1-2.5 6.8-.9 1.3-1.6 2.6-1.2 4.3.2.8.8 1.4 1.6 1.7-.4-1.4.2-2.8 1.2-3.8.5 1.8 2 2.9 2.3 4.8.4 2.4-1.1 4.5-3.4 5-3.6.7-7-2-7-5.6 0-3.3 2.1-5.6 3.7-7.8 1.5-2 2.7-4 5.3-5.4Z" fill="${fill}"/>
+    <path d="M15.8 7.5c2.2 2 3.8 4.6 3.8 7.6 0 4-3.1 7.1-7.2 7.1-1.2 0-2.4-.3-3.4-.8 3.2-.3 5.7-3 5.4-6.3-.2-2-1.4-3.3-1.5-5 .9-.6 2-1.4 2.9-2.6Z" fill="${fill}" opacity="${cold ? "0.55" : "0.72"}"/>
+  </svg>`;
+}
 function streakPillHtml(stats) {
   const s = activeStreak(stats);
-  return `<a href="#/dashboard" class="streak-pill ${s > 0 ? "" : "cold"}" title="الستريك — أيام المذاكرة المتواصلة"><span class="fl">🔥</span>${s}</a>`;
+  return `<a href="#/dashboard" class="streak-pill ${s > 0 ? "" : "cold"}" title="الستريك — أيام المذاكرة المتواصلة"><span class="fl">${vetFlameSvg(18, s === 0)}</span><span>${s}</span></a>`;
 }
 function weekStripHtml(stats) {
   const active = new Set(Array.isArray(stats?.activeDays) ? stats.activeDays : []);
@@ -893,7 +955,7 @@ function weekStripHtml(stats) {
     d.setDate(d.getDate() - i);
     const k = dayKey(d);
     const on = active.has(k);
-    cells.push(`<div class="week-day ${on ? "on" : ""} ${k === todayKey ? "today" : ""}"><span class="week-dot">${on ? "🔥" : ""}</span><span>${esc(fmt.format(d))}</span></div>`);
+    cells.push(`<div class="week-day ${on ? "on" : ""} ${k === todayKey ? "today" : ""}"><span class="week-dot">${on ? vetFlameSvg(16, false) : ""}</span><span>${esc(fmt.format(d))}</span></div>`);
   }
   return cells.join("");
 }
@@ -964,10 +1026,10 @@ function showLevelUp(level) {
     panelClass: "levelup-panel",
     bodyHtml: `
       <div class="levelup">
-        <div class="mascot-bob">${mascot("cheer", 128)}</div>
+        <div class="squad-celebrate">${squadRowHtml({ mood: "cheer", size: 64 })}</div>
         <div class="levelup-badge">${Number(level)}</div>
         <h2>مبروك يا دكتور! وصلت للمستوى ${Number(level)}</h2>
-        <p class="text-sm text-muted">كمّل مذاكرة وجمّع XP أكتر عشان تطلع على لائحة الشرف.</p>
+        <p class="text-sm text-muted">لوكا وميمي وبينو وتوتو فخورين بيك! كمّل مذاكرة واطلع على لائحة الشرف.</p>
         <button type="button" class="btn btn-primary btn-block mt-4" id="levelup-ok">كمّل يا بطل</button>
       </div>`,
     onMount: (close) => { document.getElementById("levelup-ok").onclick = close; }
@@ -1075,43 +1137,76 @@ function splitAuthLayout(title, subtitle, bodyHtml) {
       <aside class="auth-showcase">
         <div class="brand-lockup">
           <div class="brand-logo-mark">${ico("logo", "ico-lg")}</div>
-          <div class="brand-titles"><span class="brand-name" style="color:#fff;">AKHILLA</span><span class="brand-subtitle">${esc(t("shortName"))}</span></div>
+          <div class="brand-titles"><span class="brand-name">VETRION</span><span class="brand-subtitle">${esc(t("shortName"))}</span></div>
         </div>
 
-        <div class="stack" style="gap:1.25rem;max-width:500px;">
-          <div class="showcase-mascot mascot-bob">${mascot("cheer", 132)}</div>
-          <span class="showcase-pill">${ico("sparkles", "ico-sm")} ${esc(t("faculty"))}</span>
-          <h2>منصتك الذكية للمذاكرة، المحاضرات، والاختبارات التفاعلية.</h2>
-          <p>كل محاضرات دفعتك، الفيديوهات، التفريغات، وبنوك الأسئلة العملية والنظرية في مكان واحد مصمم لسرعة إنجازك.</p>
+        <div class="auth-showcase-body">
+          <div class="auth-squad-box">
+            ${squadRowHtml({ activeId: getActiveMascotId(), mood: "happy", size: 62, interactive: true })}
+            <div class="auth-squad-bubble">
+              <strong id="auth-squad-name">لوكا • كابتن الشلّة</strong>
+              <p id="auth-squad-speech">أهلاً بيك في VETRION! أنا لوكا ومعايا الشلّة كلها مستنيينك جوه</p>
+            </div>
+          </div>
 
-          <div class="stack mt-2">
+          <div class="auth-copy">
+            <span class="showcase-pill">${ico("sparkles", "ico-sm")} ${esc(t("faculty"))}</span>
+            <h2>منصتك الذكية للمذاكرة، المحاضرات، والتحديات الحية.</h2>
+            <p>كل محاضرات دفعتك، الفيديوهات، التفريغات، ولعبة «دكتور ضد المرض» في تجربة مودرن تخليك تذاكر بحماس.</p>
+          </div>
+
+          <div class="auth-mini-quiz" id="auth-mini-quiz">
+            <div class="auth-mq-head">
+              <span class="auth-mq-badge">جرّب سؤال سريع</span>
+              <button type="button" class="auth-mq-next" id="auth-mq-next">سؤال تاني</button>
+            </div>
+            <p class="auth-mq-q" id="auth-mq-q"></p>
+            <div class="auth-mq-opts" id="auth-mq-opts"></div>
+            <div class="auth-mq-fb hidden" id="auth-mq-fb"></div>
+          </div>
+
+          <div class="auth-stats-row">
+            <div class="auth-stat-chip"><strong>4</strong><span>شخصيات حية</span></div>
+            <div class="auth-stat-chip"><strong>XP</strong><span>منافسة يومية</span></div>
+            <div class="auth-stat-chip"><strong>${vetFlameSvg(14, false)}</strong><span>ستريك متواصل</span></div>
+          </div>
+
+          <div class="auth-features-grid">
             <div class="showcase-feature">
               <div class="showcase-feature-ico">${ico("video")}</div>
               <div>
-                <strong style="color:#fff;display:block;">محاضرات متعددة المصادر + مشغل مدمج</strong>
-                <span class="text-xs" style="color:#94a3b8;">شاهد الشرح وتصفح السلايدات والملخصات داخل نفس الصفحة.</span>
+                <strong>مشغل محاضرات مدمج</strong>
+                <span>فيديوهات وملخصات في مكان واحد.</span>
               </div>
             </div>
             <div class="showcase-feature">
               <div class="showcase-feature-ico">${ico("trophy")}</div>
               <div>
-                <strong style="color:#fff;display:block;">لائحة شرف وعائلة الأخلّاء</strong>
-                <span class="text-xs" style="color:#94a3b8;">نافس زملاءك بالنقاط وتواصل مع جميع أفراد دفعتك.</span>
+                <strong>لائحة شرف وعائلة VETRION</strong>
+                <span>نافس دفعتك وتابع تقدمك.</span>
               </div>
             </div>
           </div>
         </div>
 
-        <p class="text-xs" style="color:#64748b;">${esc(t("tagline"))}</p>
+        <p class="text-xs auth-tagline">${esc(t("tagline"))}</p>
       </aside>
 
       <div class="auth-form-side">
-        <div class="flex-between">
+        <div class="auth-topbar flex-between">
           <div class="brand-lockup">
             <div class="brand-logo-mark">${ico("logo")}</div>
-            <div class="brand-titles"><span class="brand-name">AKHILLA</span><span class="brand-subtitle">${esc(t("shortName"))}</span></div>
+            <div class="brand-titles"><span class="brand-name">VETRION</span><span class="brand-subtitle">${esc(t("shortName"))}</span></div>
           </div>
           <div class="topbar-right">${themeLangHtml()}</div>
+        </div>
+
+        <div class="auth-mobile-hero">
+          ${squadRowHtml({ activeId: getActiveMascotId(), mood: "cheer", size: 46, interactive: true })}
+          <div class="auth-mobile-bubble">
+            <strong id="auth-mob-name">لوكا</strong>
+            <span id="auth-mob-speech">أهلاً بيك في VETRION! جاهز تبدأ؟</span>
+          </div>
         </div>
 
         <div class="auth-card animate-in">
@@ -1124,22 +1219,98 @@ function splitAuthLayout(title, subtitle, bodyHtml) {
     </div>`;
 }
 
+const AUTH_TRIVIA = [
+  { q: "أي من الحيوانات التالية عنده 4 غرف في المعدة (Ruminant)؟", opts: ["الحصان", "البقرة", "القطة"], ans: 1, exp: "ممتاز! البقرة مجترّة ومعدتها 4 حجرات (Rumen, Reticulum, Omasum, Abomasum)." },
+  { q: "أسرع وسيلة لتثبيت المعلومة قبل الامتحان هي إيه؟", opts: ["القراءة السلبية فقط", "اختبار نفسك بالتدريب", "تأجيلها لآخر ليلة"], ans: 1, exp: "صح! الـ Active Recall عن طريق الأسئلة هو أقوى طريقة تثبيت." },
+  { q: "أكبر عضو داخلي في جسم معظم الثدييات هو:", opts: ["القلب", "الكبد", "الطحال"], ans: 1, exp: "برافو! الكبد (Liver) هو أكبر غدة وعضو داخلي في الجسم." },
+  { q: "في لعبة VETRION، لما تجيب 5 صح ورا بعض إيه اللي بيحصل؟", opts: ["توتو يرجّعلك قلب ❤️", "السؤال بيتعاد", "مفيش حاجة"], ans: 0, exp: "أيوة كده! توتو بيرجّع للمريض قلب جديد مع كل 5 إجابات صح متواصلة." }
+];
+
+function bindAuthExtras(root) {
+  bindAuthSquad(root);
+  // Sync mobile bubble with active character
+  const mobName = root.querySelector("#auth-mob-name");
+  const mobSpeech = root.querySelector("#auth-mob-speech");
+  const syncMob = (id, text) => {
+    const m = getMascot(id);
+    if (mobName) { mobName.textContent = m.name; mobName.style.color = m.color; }
+    if (mobSpeech) mobSpeech.textContent = text;
+  };
+  root.querySelectorAll(".auth-mobile-hero [data-pick-mascot]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const id = setActiveMascotId(btn.dataset.pickMascot);
+      root.querySelectorAll(".auth-mobile-hero [data-pick-mascot]").forEach((x) => x.classList.toggle("active", x.dataset.pickMascot === id));
+      syncMob(id, drawHomeLine(id, "tap"));
+    });
+  });
+
+  // Mini interactive trivia quiz inside showcase
+  const qEl = root.querySelector("#auth-mq-q");
+  const optsEl = root.querySelector("#auth-mq-opts");
+  const fbEl = root.querySelector("#auth-mq-fb");
+  const nextBtn = root.querySelector("#auth-mq-next");
+  if (qEl && optsEl && fbEl) {
+    let qi = Math.floor(Math.random() * AUTH_TRIVIA.length);
+    const renderQ = () => {
+      const item = AUTH_TRIVIA[qi % AUTH_TRIVIA.length];
+      qEl.textContent = item.q;
+      fbEl.classList.add("hidden");
+      fbEl.textContent = "";
+      fbEl.className = "auth-mq-fb hidden";
+      optsEl.innerHTML = item.opts.map((opt, idx) => `<button type="button" class="auth-mq-opt" data-mq-opt="${idx}">${esc(opt)}</button>`).join("");
+      optsEl.querySelectorAll("[data-mq-opt]").forEach((b) => {
+        b.onclick = () => {
+          const picked = Number(b.dataset.mqOpt);
+          const right = picked === item.ans;
+          optsEl.querySelectorAll("[data-mq-opt]").forEach((x, idx) => {
+            x.disabled = true;
+            if (idx === item.ans) x.classList.add("is-right");
+            else if (idx === picked) x.classList.add("is-wrong");
+          });
+          fbEl.textContent = right ? item.exp : `قريبة! الإجابة الصح: ${item.opts[item.ans]}`;
+          fbEl.className = `auth-mq-fb ${right ? "is-right" : "is-wrong"}`;
+          if (right) { launchConfetti(32, 1100); playStudySound("correct"); }
+          else playStudySound("wrong");
+        };
+      });
+    };
+    renderQ();
+    if (nextBtn) nextBtn.onclick = () => { qi = (qi + 1) % AUTH_TRIVIA.length; renderQ(); };
+  }
+
+  // Password visibility toggle
+  root.querySelectorAll("[data-toggle-pw]").forEach((btn) => {
+    btn.onclick = () => {
+      const input = root.querySelector(btn.dataset.togglePw);
+      if (!input) return;
+      const show = input.type === "password";
+      input.type = show ? "text" : "password";
+      btn.setAttribute("aria-label", show ? "إخفاء كلمة المرور" : "إظهار كلمة المرور");
+      btn.classList.toggle("is-on", show);
+    };
+  });
+}
+
 /* =========================================================
    7. Auth & Account Status Views
    ========================================================= */
 function renderLogin(root) {
   root.innerHTML = splitAuthLayout(t("loginTitle"), t("faculty"), `
     <form id="login-form">
-      <div class="form-group"><label class="form-label">${esc(t("email"))}</label><input id="l-email" type="email" class="form-control" placeholder="doctor@akhilla.edu" required /></div>
+      <div class="form-group"><label class="form-label">${esc(t("email"))}</label><input id="l-email" type="email" class="form-control" placeholder="doctor@vetrion.edu" autocomplete="email" required /></div>
       <div class="form-group">
         <div class="flex-between mb-1"><label class="form-label">${esc(t("password"))}</label><a href="#/forgot-password" class="text-xs fw-semibold">${esc(t("forgotLink"))}</a></div>
-        <input id="l-pass" type="password" class="form-control" placeholder="••••••••" required />
+        <div class="pw-wrap">
+          <input id="l-pass" type="password" class="form-control" placeholder="••••••••" autocomplete="current-password" required />
+          <button type="button" class="pw-toggle" data-toggle-pw="#l-pass" aria-label="إظهار كلمة المرور">${ico("eye", "ico-sm")}</button>
+        </div>
       </div>
       <div id="l-err" class="alert alert-danger hidden"></div>
       <button type="submit" id="l-btn" class="btn btn-primary btn-block">${esc(t("loginBtn"))}</button>
       <p class="text-sm text-muted mt-4" style="text-align:center;">${esc(t("noAccount"))} <a href="#/register" class="fw-bold">${esc(t("registerNow"))}</a></p>
     </form>`);
   bindThemeLang(root);
+  bindAuthExtras(root);
   root.querySelector("#login-form").onsubmit = async (e) => {
     e.preventDefault();
     const errBox = root.querySelector("#l-err");
@@ -1184,6 +1355,7 @@ function renderRegister(root) {
       <p class="text-sm text-muted mt-4" style="text-align:center;">${esc(t("haveAccount"))} <a href="#/login" class="fw-bold">${esc(t("loginNow"))}</a></p>
     </form>`);
   bindThemeLang(root);
+  bindAuthExtras(root);
 
   getDocs(collection(db, "academicYears")).then((snap) => {
     const years = sortByOrder(snap.docs.map((d) => ({ id: d.id, ...d.data() })).filter((y) => y.isActive !== false));
@@ -1259,6 +1431,7 @@ function renderForgot(root) {
       <p class="text-sm text-muted mt-4" style="text-align:center;"><a href="#/login" class="fw-bold">${esc(t("backToLogin"))}</a></p>
     </form>`);
   bindThemeLang(root);
+  bindAuthExtras(root);
   root.querySelector("#f-form").onsubmit = async (e) => {
     e.preventDefault();
     const box = root.querySelector("#f-msg");
@@ -1284,7 +1457,7 @@ function renderStatusGate(root) {
         <div class="flex-between mb-6">
           <div class="brand-lockup">
             <div class="brand-logo-mark">${ico("logo")}</div>
-            <div class="brand-titles"><span class="brand-name">AKHILLA</span><span class="brand-subtitle">${esc(t("shortName"))}</span></div>
+            <div class="brand-titles"><span class="brand-name">VETRION</span><span class="brand-subtitle">${esc(t("shortName"))}</span></div>
           </div>
           <div class="topbar-right">${themeLangHtml()}</div>
         </div>
@@ -1334,7 +1507,7 @@ function renderAppShell(root, path, viewFn) {
         <div class="sidebar-brand">
           <a href="#${isAdmin() ? "/admin" : "/dashboard"}" class="brand-lockup">
             <div class="brand-logo-mark">${ico("logo")}</div>
-            <div class="brand-titles"><span class="brand-name">AKHILLA</span><span class="brand-subtitle">${esc(t("shortName"))}</span></div>
+            <div class="brand-titles"><span class="brand-name">VETRION</span><span class="brand-subtitle">${esc(t("shortName"))}</span></div>
           </a>
           <button type="button" class="btn btn-secondary btn-icon mobile-menu-btn" id="close-menu-btn">×</button>
         </div>
@@ -1347,6 +1520,7 @@ function renderAppShell(root, path, viewFn) {
           <a href="#/exams" class="nav-item ${path === "/exams" ? "active" : ""}">${ico("exam")} ${esc(t("examsFull"))}</a>
           <a href="#/leaderboard" class="nav-item ${path === "/leaderboard" ? "active" : ""}">${ico("trophy")} ${esc(t("leaderboard"))}</a>
           <a href="#/family" class="nav-item ${path === "/family" ? "active" : ""}">${ico("community")} ${esc(t("family"))}</a>
+          <a href="#/squad" class="nav-item ${path === "/squad" ? "active" : ""}">${ico("sparkles")} معرض الشلّة</a>
           <a href="#/practical" class="nav-item ${path === "/practical" ? "active" : ""}">${ico("microscope")} ${esc(t("practical"))} <span class="nav-badge">Soon</span></a>
           <a href="#/profile" class="nav-item ${path === "/profile" ? "active" : ""}">${ico("user")} ${esc(t("profile"))}</a>
         </nav>
@@ -1392,6 +1566,7 @@ function renderAppShell(root, path, viewFn) {
   bindThemeLang(root);
   root.querySelector("[data-inbox-btn]")?.addEventListener("click", openInboxModal);
   updateInboxBadge();
+  mountFloatBuddy();
   const toggleDrawer = (open) => {
     root.querySelector("#sidebar")?.classList.toggle("open", open);
     root.querySelector("#s-back")?.classList.toggle("open", open);
@@ -1450,12 +1625,9 @@ async function renderStudentDash(container) {
   const streakNow = activeStreak(p.stats);
   const doneToday = p.stats?.streakLastDay === dayKey();
   const nextLec = sortByOrder(lectures).find((l) => !completedIds.includes(l.id));
-  const sayMsg = streakNow === 0
-    ? "ابدأ مذاكرة النهارده وولّع الستريك! 🔥"
-    : doneToday
-      ? `برافو يا دكتور! خلصت هدف النهارده — ${streakNow} ${streakNow === 1 ? "يوم" : "أيام"} متواصلة 💪`
-      : `ستريك ${streakNow} ${streakNow === 1 ? "يوم" : "أيام"} في خطر! ذاكر محاضرة النهارده وحافظ عليه.`;
-  const sayMood = streakNow > 0 && !doneToday ? "think" : doneToday ? "cheer" : "happy";
+  const activeCharId = getActiveMascotId();
+  const activeChar = getMascot(activeCharId);
+  const { text: sayMsg, mood: sayMood } = getSmartGreeting(activeCharId, { streakNow, doneToday });
 
   container.innerHTML = `
     <section class="hero-banner">
@@ -1499,7 +1671,7 @@ async function renderStudentDash(container) {
     <section class="card streak-card">
       <div class="streak-left">
         <div class="streak-main">
-          <div class="streak-flame ${streakNow > 0 ? "" : "cold"}">🔥</div>
+          <div class="streak-flame ${streakNow > 0 ? "" : "cold"}">${vetFlameSvg(44, streakNow === 0)}</div>
           <div>
             <div class="streak-num">${streakNow}</div>
             <div class="streak-label">${streakNow === 1 ? "يوم متواصل" : "أيام متواصلة"}${Number(p.stats?.bestStreak || 0) > 0 ? ` • أفضل ستريك ${Number(p.stats.bestStreak)}` : ""}</div>
@@ -1508,9 +1680,21 @@ async function renderStudentDash(container) {
         <div class="week-strip">${weekStripHtml(p.stats)}</div>
       </div>
       <div class="streak-right">
-        <div class="mascot-say">
-          <div class="mascot-bob">${mascot(sayMood, 92)}</div>
-          <div class="speech">${esc(sayMsg)}</div>
+        <div class="mascot-say" id="dash-mascot-talk" role="button" tabindex="0" title="اضغط عشان ${esc(activeChar.name)} يكلمك!" style="--m-color:${activeChar.color};--m-soft:${activeChar.soft};cursor:pointer;">
+          <div class="mascot-bob" id="dash-mascot-art">${mascot(sayMood, 90, "", activeCharId)}</div>
+          <div class="speech" id="dash-mascot-speech">
+            <div class="speaker-pill" id="dash-mascot-tag">
+              <span class="speaker-dot"></span>
+              <strong id="dash-mascot-name">${esc(activeChar.name)}</strong>
+              <span class="speaker-role" id="dash-mascot-role">${esc(activeChar.role)}</span>
+            </div>
+            <p class="speech-text" id="dash-mascot-text">${esc(sayMsg)}</p>
+            <span class="speech-hint">اضغط للتحدث</span>
+          </div>
+        </div>
+        <div class="dash-squad-bar">
+          ${squadRowHtml({ activeId: activeCharId, mood: "happy", size: 42, interactive: true })}
+          <a href="#/squad" class="dash-squad-link" title="تعرّف على الشلّة">المعرض ←</a>
         </div>
         ${nextLec ? `<a href="#/courses/${encodeURIComponent(nextLec.subjectId)}" class="btn btn-primary btn-block">${ico("play", "ico-sm")} كمّل من حيث وقفت: ${esc(pick(nextLec, "title"))}</a>` : `<a href="#/courses" class="btn btn-primary btn-block">${ico("book", "ico-sm")} ${esc(t("coursesFull"))}</a>`}
       </div>
@@ -1579,6 +1763,49 @@ async function renderStudentDash(container) {
           </div>`}
       </div>
     </section>`;
+
+  // Interactive companion switcher & talking mascot on Dashboard
+  let currentCharId = activeCharId;
+  const talkBox = container.querySelector("#dash-mascot-talk");
+  const artEl = container.querySelector("#dash-mascot-art");
+  const nameEl = container.querySelector("#dash-mascot-name");
+  const roleEl = container.querySelector("#dash-mascot-role");
+  const textEl = container.querySelector("#dash-mascot-text");
+  const chips = [...container.querySelectorAll(".dash-squad-bar [data-pick-mascot]")];
+
+  const updateDashCompanion = (id, { useTapLine = false } = {}) => {
+    currentCharId = setActiveMascotId(id);
+    const m = getMascot(currentCharId);
+    const line = useTapLine
+      ? { text: drawHomeLine(currentCharId, "tap"), mood: "cheer" }
+      : getSmartGreeting(currentCharId, { streakNow, doneToday });
+    if (talkBox) {
+      talkBox.style.setProperty("--m-color", m.color);
+      talkBox.style.setProperty("--m-soft", m.soft);
+      talkBox.title = `اضغط عشان ${m.name} يكلمك!`;
+      talkBox.classList.remove("is-talking");
+      void talkBox.offsetWidth;
+      talkBox.classList.add("is-talking");
+    }
+    if (artEl) artEl.innerHTML = mascot(line.mood, 90, "", currentCharId);
+    if (nameEl) nameEl.textContent = m.name;
+    if (roleEl) roleEl.textContent = m.role;
+    if (textEl) textEl.textContent = line.text;
+    chips.forEach((c) => {
+      const act = c.dataset.pickMascot === currentCharId;
+      c.classList.toggle("active", act);
+    });
+  };
+  chips.forEach((c) => {
+    c.onclick = () => {
+      updateDashCompanion(c.dataset.pickMascot);
+      playStudySound("partial");
+    };
+  });
+  talkBox?.addEventListener("click", () => {
+    updateDashCompanion(currentCharId, { useTapLine: true });
+    playStudySound("correct");
+  });
 }
 
 /* =========================================================
@@ -1691,7 +1918,7 @@ async function renderLeaderboard(container) {
 }
 
 /* =========================================================
-   11. Akhilla Family Directory (#/family)
+   11. VETRION Family Directory (#/family)
    ========================================================= */
 async function renderFamily(container) {
   const [usersSnap, yearsSnap] = await Promise.all([
@@ -1754,7 +1981,7 @@ async function renderFamily(container) {
     <div class="page-header">
       <div>
         <h1 class="page-title">${ico("community", "ico-lg")} ${esc(t("family"))}</h1>
-        <p class="page-subtitle">جميع أعضاء منصة الأخلّاء المعتمدين (${members.length} عضو)</p>
+        <p class="page-subtitle">جميع أعضاء منصة VETRION المعتمدين (${members.length} عضو)</p>
       </div>
       <div class="pill-tabs" id="fam-tabs">
         <button type="button" class="pill-tab active" data-frole="all">الكل (${members.length})</button>
@@ -2206,7 +2433,7 @@ async function callSingleAiProvider(providerName, promptText, cfg, signal) {
         "Authorization": `Bearer ${cfg.openrouterKey}`,
         "Content-Type": "application/json",
         "HTTP-Referer": window.location.origin,
-        "X-Title": "AKHILLA Platform"
+        "X-Title": "VETRION Platform"
       },
       body: JSON.stringify({
         model: modelName,
@@ -2736,6 +2963,8 @@ function renderGradedExamView(container, {
   const totalItems = blocks.reduce((acc, blk) => acc + (blk.type === "passage" ? blk.subResults.length : 1), 0);
   const passed = percentage >= 60;
   const resultMascot = legacyNoAnswers ? "think" : percentage >= 85 ? "cheer" : passed ? "happy" : "sad";
+  const resultCharId = legacyNoAnswers ? "pino" : percentage >= 85 ? "mimi" : passed ? "loka" : "toto";
+  const resultChar = getMascot(resultCharId);
 
   const matchesFilter = (status) => {
     if (legacyNoAnswers) return true;
@@ -2782,7 +3011,10 @@ function renderGradedExamView(container, {
     </div>
 
     <section class="hero-banner">
-      <div class="hero-mascot ${passed ? "mascot-bob" : ""}">${mascot(resultMascot, 112)}</div>
+      <div class="hero-mascot ${passed ? "mascot-bob" : ""}" style="text-align:center;">
+        ${mascot(resultMascot, 110, "", resultCharId)}
+        <div class="text-xs fw-bold mt-1" style="color:${resultChar.color};">${esc(resultChar.name)}</div>
+      </div>
       <div style="flex:1;min-width:230px;">
         <div class="flex-row flex-wrap mb-2">
           <span class="badge ${percentage >= 60 ? "badge-success" : "badge-warning"}">${percentage >= 60 ? "ممتاز — ناجح" : "يحتاج مراجعة"}</span>
@@ -3044,7 +3276,9 @@ async function renderExamsList(container, selectedSubjectId = "all", activeTab =
                     ${latestAttempt ? `<a href="#/exams/review/${encodeURIComponent(latestAttempt.id)}" class="btn btn-outline" title="${esc(t("reviewLastAttempt"))}">${ico("eye", "ico-sm")}</a>` : ""}
                   </div>
                   <a href="#/exams/study/${encodeURIComponent(ex.id)}" class="btn study-launch-btn ${qCount === 0 ? "disabled" : ""}">
-                    <span class="study-launch-ico">🎮</span> وضع المذاكرة <small>تصحيح فوري</small>
+                    <svg class="study-launch-svg" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="6" y1="12" x2="10" y2="12"/><line x1="8" y1="10" x2="8" y2="14"/><line x1="15" y1="13" x2="15.01" y2="13"/><line x1="18" y1="11" x2="18.01" y2="11"/><rect x="2" y="6" width="20" height="12" rx="4"/></svg>
+                    <span>وضع اللعبة</span>
+                    <small>تحدّي فوري</small>
                   </a>
                 </div>
               </div>
@@ -3829,6 +4063,7 @@ function getStudyHearts(exam) {
 
 const renderStudyQuizRunner = createStudyRunner({
   state, esc, t, ico, pick, safeUrl, mascot, toast, openModal, mapError, qTypeBadge,
+  squad: { MASCOTS, MASCOT_IDS, getMascot, getActiveMascotId, setActiveMascotId, renderMascot, squadRowHtml, squadPickerHtml, drawGameLine, resetGameDialogueDecks },
   awardXp, xpPop, getStudyHearts, loadAiConfig,
   callAi: callAiProvider,
   confetti: launchConfetti,
@@ -3840,6 +4075,160 @@ const renderStudyQuizRunner = createStudyRunner({
   setKeyHandler: (fn) => { activeKeyHandler = fn; window.addEventListener("keydown", fn); },
   api: { db, doc, getDoc, getDocs, addDoc, collection, query, where, serverTimestamp }
 });
+
+/* =========================================================
+   Interactive Squad Gallery (#/squad) — معرض شِلّة VETRION
+   ========================================================= */
+const SQUAD_META = {
+  loka: {
+    title: "الكابتن المتحمس",
+    bio: "لوكا هو قائد شلّة VETRION (والاسم المودرن الجديد بعد أخيل). دايمًا أول واحد يرحّب بيك، يرفع معنوياتك، ويشعلل الكومبو وقت التحدي.",
+    powers: ["قائد كومبو ×5", "حماس وبداية المعارك", "تحفيز يومي للستريك"],
+    stats: { energy: 96, smart: 82, care: 90 }
+  },
+  mimi: {
+    title: "ملكة التحدي والسرعة",
+    bio: "ميمي ذكية وسريعة البديهة وبتحب المنافسة الشريفة. بتراقب سرعتك، تحتفل بكومبو ×3، وبتحذرك فورًا لما المرض يدخل وضع الهياج!",
+    powers: ["منسقة كومبو ×3", "إنذار هياج المرض", "تحديات الأرقام القياسية"],
+    stats: { energy: 98, smart: 91, care: 78 }
+  },
+  pino: {
+    title: "عالم المحاضرات والتشخيص",
+    bio: "بينو هو العقل المدبّر في العيادة. معاه جهاز الأشعة عشان يشيللك اختيارين غلط، واستشارته السريعة بتفك أصعب سؤال وتثبتلك المعلومة.",
+    powers: ["أشعة بينو (حذف اختيارين)", "استشارة ذكية للتلميح", "تحليل الإجابات والشرح"],
+    stats: { energy: 76, smart: 99, care: 84 }
+  },
+  toto: {
+    title: "حامي القلوب والدعم النفسي",
+    bio: "توتو ألطف واحد في العيادة! بيهوّن عليك أي غلطة، يرجّعلك قلب للمريض مع كل 5 إجابات صح ورا بعض، ويشجعك متستسلمش أبدًا.",
+    powers: ["استرجاع القلوب بالكومبو", "دعم لطيف وقت الأخطاء", "إنقاذ الحالة الحرجة"],
+    stats: { energy: 85, smart: 83, care: 100 }
+  }
+};
+
+function renderSquadGallery(container) {
+  let activeId = getActiveMascotId();
+  let selectedId = activeId;
+  let mood = "cheer";
+  let line = drawHomeLine(selectedId, "tap");
+
+  const paint = () => {
+    const m = getMascot(selectedId);
+    const meta = SQUAD_META[selectedId];
+    const isFav = selectedId === activeId;
+    container.innerHTML = `
+      <div class="squad-gallery animate-in">
+        <section class="card squad-hero" style="--m-color:${m.color};--m-soft:${m.soft}">
+          <div class="squad-hero-art">
+            <div class="squad-hero-halo"></div>
+            ${renderMascot(selectedId, mood, 178)}
+          </div>
+          <div class="squad-hero-info">
+            <div class="flex-row flex-wrap" style="gap:8px;">
+              <div class="speaker-pill">
+                <span class="speaker-dot"></span>
+                <strong>${esc(m.name)}</strong>
+                <span class="speaker-role">${esc(m.role)}</span>
+              </div>
+              ${isFav ? `<span class="badge badge-success">رفيقك الحالي</span>` : ""}
+            </div>
+            <h1 class="squad-hero-title">${esc(meta.title)}</h1>
+            <p class="squad-hero-bio">${esc(meta.bio)}</p>
+
+            <div class="squad-hero-bubble" id="sg-bubble">
+              <p id="sg-line">${esc(line)}</p>
+            </div>
+
+            <div class="squad-moods">
+              <span class="text-xs fw-bold text-muted">غيّر المود:</span>
+              ${[
+                ["cheer", "فرحان"],
+                ["excited", "متحمس"],
+                ["happy", "رايق"],
+                ["think", "بيفكر"],
+                ["sad", "متأثر"]
+              ].map(([key, label]) => `<button type="button" class="sg-mood-btn ${mood === key ? "active" : ""}" data-sg-mood="${key}">${label}</button>`).join("")}
+            </div>
+
+            <div class="flex-row flex-wrap mt-3" style="gap:10px;">
+              <button type="button" class="btn btn-primary" id="sg-talk">${ico("sparkles", "ico-sm")} كلّمني تاني!</button>
+              <button type="button" class="btn ${isFav ? "btn-secondary" : "btn-outline"}" id="sg-fav" ${isFav ? "disabled" : ""}>${isFav ? "✓ هو رفيقك الآن" : `خلّي ${esc(m.name)} رفيقي الأساسي`}</button>
+              <a href="#/exams" class="btn btn-secondary">${ico("play", "ico-sm")} جرّبه في اللعبة</a>
+            </div>
+          </div>
+        </section>
+
+        <section class="squad-details-grid">
+          <div class="card">
+            <h2 class="card-title mb-3">قدرات ${esc(m.name)} في اللعبة</h2>
+            <div class="sg-powers">
+              ${meta.powers.map((pw) => `<div class="sg-power-item" style="--m-color:${m.color};--m-soft:${m.soft}"><span class="sg-power-dot"></span><span>${esc(pw)}</span></div>`).join("")}
+            </div>
+          </div>
+          <div class="card">
+            <h2 class="card-title mb-3">صفات ${esc(m.name)}</h2>
+            <div class="sg-stats">
+              ${[
+                ["الحماس والطاقة", meta.stats.energy],
+                ["الذكاء والتشخيص", meta.stats.smart],
+                ["اللطافة والدعم", meta.stats.care]
+              ].map(([lbl, val]) => `<div class="sg-stat-row">
+                <div class="flex-between text-xs fw-bold"><span>${lbl}</span><span>${val}%</span></div>
+                <div class="sg-stat-bar"><div style="width:${val}%;background:${m.color}"></div></div>
+              </div>`).join("")}
+            </div>
+          </div>
+        </section>
+
+        <section class="squad-cards-grid">
+          ${MASCOT_IDS.map((id) => {
+            const c = getMascot(id);
+            const active = id === selectedId;
+            return `<button type="button" class="card sg-char-card ${active ? "active" : ""}" data-sg-select="${id}" style="--m-color:${c.color};--m-soft:${c.soft}">
+              <div class="sg-char-art">${renderMascot(id, active ? "excited" : "happy", 96)}</div>
+              <strong>${esc(c.name)}</strong>
+              <span class="text-xs text-muted">${esc(c.role)}</span>
+              ${id === activeId ? `<span class="sg-fav-tag">رفيقك</span>` : ""}
+            </button>`;
+          }).join("")}
+        </section>
+      </div>`;
+
+    container.querySelectorAll("[data-sg-select]").forEach((btn) => {
+      btn.onclick = () => {
+        selectedId = btn.dataset.sgSelect;
+        mood = "cheer";
+        line = drawHomeLine(selectedId, "tap");
+        playStudySound("partial");
+        paint();
+      };
+    });
+    container.querySelectorAll("[data-sg-mood]").forEach((btn) => {
+      btn.onclick = () => {
+        mood = btn.dataset.sgMood;
+        line = mood === "sad" ? drawGameLine(selectedId, "wrong", { patient: "المريض", disease: "المرض" })
+          : mood === "think" ? drawHomeLine(selectedId, "roam")
+          : drawHomeLine(selectedId, "tap");
+        paint();
+      };
+    });
+    container.querySelector("#sg-talk").onclick = () => {
+      mood = "excited";
+      line = drawHomeLine(selectedId, Math.random() < 0.5 ? "tap" : "roam");
+      playStudySound("correct");
+      paint();
+    };
+    container.querySelector("#sg-fav")?.addEventListener("click", () => {
+      activeId = setActiveMascotId(selectedId);
+      mountFloatBuddy();
+      toast(`تم اختيار ${m.name} رفيقك الأساسي!`, "success");
+      playStudySound("win");
+      paint();
+    });
+  };
+
+  paint();
+}
 
 async function renderProfile(container) {
   const p = state.profile;
@@ -4117,7 +4506,7 @@ async function renderAdminUsers(container) {
             <div class="grid grid-cols-2">
               <div class="form-group">
                 <label class="form-label">${esc(t("email"))}</label>
-                <input name="email" type="email" class="form-control" required placeholder="student@akhilla.edu" />
+                <input name="email" type="email" class="form-control" required placeholder="student@vetrion.edu" />
               </div>
               <div class="form-group">
                 <label class="form-label">${esc(t("password"))}</label>
@@ -5758,7 +6147,7 @@ async function renderAdminExams(container, selectedExamId = null) {
 const ENC_TEMPLATES = [
   "يا {name}، شايفين مجهودك وفخورين بيك. كمّل، إحنا معاك خطوة بخطوة 💚",
   "{name}، كل محاضرة بتخلّصها بتقرّبك من حلمك تبقى دكتور بيطري شاطر 🐾",
-  "مفيش حد بيوصل لوحده يا {name} — والأخلّاء كلهم وراك. ذاكر وانت مطمّن 🤍",
+  "مفيش حد بيوصل لوحده يا {name} — والعيلة كلها وراك في VETRION. ذاكر وانت مطمّن 🤍",
   "الاستمرارية أهم من الحماس يا {name}. ولو تعبت، خد استراحة وارجع أقوى 💪",
   "اسمك على لائحة الشرف قريب يا {name} — حاسين إنك هتوصل 🏆"
 ];
@@ -5791,6 +6180,103 @@ function stopInboxListener() {
   if (unsubInbox) { unsubInbox(); unsubInbox = null; }
   inboxUid = null;
   state.inbox = [];
+}
+
+/* ---- Floating Live Companion across the whole app ---- */
+let floatBuddyTimer = null;
+function mountFloatBuddy() {
+  let host = document.getElementById("float-buddy");
+  if (!state.user || !isApproved()) {
+    host?.remove();
+    if (floatBuddyTimer) { clearInterval(floatBuddyTimer); floatBuddyTimer = null; }
+    return;
+  }
+  if (!host) {
+    host = document.createElement("div");
+    host.id = "float-buddy";
+    host.className = "float-buddy";
+    document.body.appendChild(host);
+  }
+  let isMin = false;
+  try { isMin = localStorage.getItem("akhilla_companion_min") === "1"; } catch { /* ignore */ }
+  let bubbleOpen = false;
+  let lastLine = "";
+
+  const paint = (mood = "happy") => {
+    const id = getActiveMascotId();
+    const m = getMascot(id);
+    host.classList.toggle("is-min", isMin);
+    host.style.setProperty("--m-color", m.color);
+    host.style.setProperty("--m-soft", m.soft);
+    host.innerHTML = `
+      <button type="button" class="float-buddy-btn" id="fb-toggle" title="${esc(m.name)} — اضغط عشان يكلمك!">
+        ${renderMascot(id, mood, isMin ? 40 : 58)}
+        <span class="float-buddy-dot" aria-hidden="true"></span>
+      </button>
+      <div class="float-buddy-bubble ${bubbleOpen ? "" : "hidden"}" id="fb-bubble">
+        <div class="float-buddy-head">
+          <div class="speaker-pill is-compact">
+            <span class="speaker-dot"></span>
+            <strong>${esc(m.name)}</strong>
+            <span class="speaker-role">${esc(m.role)}</span>
+          </div>
+          <button type="button" class="float-buddy-x" id="fb-close" aria-label="إغلاق">×</button>
+        </div>
+        <p class="float-buddy-msg" id="fb-msg">${esc(lastLine || drawHomeLine(id, "roam"))}</p>
+        <div class="float-buddy-actions">
+          <button type="button" class="float-buddy-pill" id="fb-next">كلام جديد</button>
+          <button type="button" class="float-buddy-pill" id="fb-swap">بدّل الرفيق</button>
+          <a href="#/exams" class="float-buddy-pill is-primary">يلا لعبة</a>
+          <button type="button" class="float-buddy-pill" id="fb-min">${isMin ? "كبّر" : "صغّر"}</button>
+        </div>
+      </div>`;
+
+    host.querySelector("#fb-toggle").onclick = () => {
+      bubbleOpen = !bubbleOpen;
+      if (bubbleOpen) {
+        lastLine = drawHomeLine(id, Math.random() < 0.55 ? "roam" : "tap");
+        playStudySound("partial");
+      }
+      paint(bubbleOpen ? "cheer" : "happy");
+    };
+    host.querySelector("#fb-close")?.addEventListener("click", () => { bubbleOpen = false; paint("happy"); });
+    host.querySelector("#fb-next")?.addEventListener("click", () => {
+      lastLine = drawHomeLine(id, Math.random() < 0.5 ? "tap" : "roam");
+      playStudySound("correct");
+      paint("excited");
+    });
+    host.querySelector("#fb-swap")?.addEventListener("click", () => {
+      const nextId = MASCOT_IDS[(MASCOT_IDS.indexOf(id) + 1) % MASCOT_IDS.length];
+      setActiveMascotId(nextId);
+      const nm = getMascot(nextId);
+      lastLine = `أهلاً بيك! أنا ${nm.name} — ${nm.tagline}`;
+      playStudySound("partial");
+      paint("cheer");
+    });
+    host.querySelector("#fb-min")?.addEventListener("click", () => {
+      isMin = !isMin;
+      try { localStorage.setItem("akhilla_companion_min", isMin ? "1" : "0"); } catch { /* ignore */ }
+      if (isMin) bubbleOpen = false;
+      paint("happy");
+    });
+  };
+
+  paint("happy");
+  if (floatBuddyTimer) clearInterval(floatBuddyTimer);
+  floatBuddyTimer = setInterval(() => {
+    if (!host.isConnected || !state.user || document.body.classList.contains("study-immersive")) return;
+    if (isMin || bubbleOpen || document.getElementById("m-backdrop")) return;
+    const cid = getActiveMascotId();
+    lastLine = drawHomeLine(cid, "roam");
+    bubbleOpen = true;
+    paint("excited");
+    setTimeout(() => {
+      if (bubbleOpen && host.isConnected) {
+        bubbleOpen = false;
+        paint("happy");
+      }
+    }, 5600);
+  }, 30000);
 }
 
 function updateInboxBadge() {
@@ -5827,13 +6313,13 @@ function showEncouragementModal(msg) {
   playStudySound("win");
   const others = state.inbox.filter((m) => m.id !== msg.id && !m.isRead).length;
   openModal({
-    title: "رسالة ليك من فريق الأخلّاء",
+    title: "رسالة ليك من فريق VETRION",
     panelClass: "levelup-panel encourage-panel",
     bodyHtml: `<div class="encourage-card">
-      <div class="mascot-bob">${mascot("cheer", 118)}</div>
+      <div class="mascot-bob">${mascot("cheer", 112, "", "toto")}</div>
       <div class="encourage-emoji">${esc(msg.emoji || "💚")}</div>
       <p class="encourage-text" dir="auto">${esc(msg.message || "")}</p>
-      <span class="text-xs text-muted">— ${esc(msg.fromName || "إدارة الأخلّاء")}</span>
+      <span class="text-xs text-muted">— ${esc(msg.fromName || "إدارة VETRION")}</span>
       <div class="stack mt-4">
         <button type="button" class="btn btn-primary btn-block" id="enc-thanks">شكرًا، يلا نذاكر 💪</button>
         ${others > 0 ? `<button type="button" class="btn btn-outline btn-block" id="enc-more">شوف الرسائل التانية (${others})</button>` : ""}
@@ -5853,13 +6339,13 @@ function openInboxModal() {
     title: "رسائل التشجيع",
     panelClass: "encourage-panel",
     bodyHtml: items.length === 0
-      ? `<div class="empty-state"><div class="mascot-bob mb-3">${mascot("happy", 96)}</div><p>مفيش رسائل لسه — بس إحنا بنراقب مجهودك 👀</p></div>`
+      ? `<div class="empty-state"><div class="mascot-bob mb-3">${mascot("happy", 96, "", "pino")}</div><p>مفيش رسائل لسه — بس إحنا بنراقب مجهودك 👀</p></div>`
       : `<div class="inbox-list">${items.map((m) => `
           <article class="inbox-item ${m.isRead ? "" : "unread"}">
             <div class="inbox-item-emoji">${esc(m.emoji || "💚")}</div>
             <div class="inbox-item-body">
               <p dir="auto">${esc(m.message || "")}</p>
-              <span class="text-xs text-muted">${esc(m.fromName || "إدارة الأخلّاء")} • ${fmtDate(m.createdAt)}</span>
+              <span class="text-xs text-muted">${esc(m.fromName || "إدارة VETRION")} • ${fmtDate(m.createdAt)}</span>
             </div>
             ${m.isRead ? "" : `<span class="inbox-new">جديدة</span>`}
           </article>`).join("")}</div>`,
@@ -5921,7 +6407,7 @@ async function renderAdminEncouragements(container) {
       </form>
       <div class="stack">
         <div class="card enc-preview-card"><div class="card-header"><h2 class="card-title">معاينة</h2><span class="badge badge-info" id="enc-recipients">0 مستلم</span></div>
-          <div class="encourage-card enc-preview"><div class="encourage-emoji" id="enc-prev-emoji">${emoji}</div><p class="encourage-text" id="enc-prev-text" dir="auto">اكتب رسالتك وهتظهر هنا…</p><span class="text-xs text-muted">— ${esc(state.profile?.fullName || "إدارة الأخلّاء")}</span></div></div>
+          <div class="encourage-card enc-preview"><div class="encourage-emoji" id="enc-prev-emoji">${emoji}</div><p class="encourage-text" id="enc-prev-text" dir="auto">اكتب رسالتك وهتظهر هنا…</p><span class="text-xs text-muted">— ${esc(state.profile?.fullName || "إدارة VETRION")}</span></div></div>
         <div class="card"><div class="card-header"><h2 class="card-title">آخر الرسائل المبعوتة</h2></div>
           ${history.size === 0 ? `<div class="empty-state text-sm">لسه مبعتّش رسائل.</div>` : `<div class="stack">${[...history.values()].slice(0, 12).map((g) => `
             <div class="resource-item"><div style="min-width:0;"><strong dir="auto">${esc(g.emoji || "💚")} ${esc(String(g.rawMessage || "").slice(0, 90))}</strong>
@@ -5993,7 +6479,7 @@ async function renderAdminEncouragements(container) {
             toUid: u.id, toName: u.fullName || "",
             message: raw.replace(/\{name\}/g, firstNameOf(u.fullName)),
             rawMessage: raw, emoji, batchId, targetLabel: label,
-            fromUid: state.user.uid, fromName: state.profile?.fullName || "إدارة الأخلّاء",
+            fromUid: state.user.uid, fromName: state.profile?.fullName || "إدارة VETRION",
             isRead: false, createdAt: serverTimestamp()
           });
         });
@@ -6124,6 +6610,7 @@ function renderRoute() {
     renderAppShell(root, "/exams", (c) => renderExamRunner(c, examId));
   } else if (path === "/leaderboard") renderAppShell(root, path, renderLeaderboard);
   else if (path === "/family" || path === "/community") renderAppShell(root, "/family", renderFamily);
+  else if (path === "/squad") renderAppShell(root, "/squad", renderSquadGallery);
   else if (path === "/profile") renderAppShell(root, path, renderProfile);
   else if (path === "/admin") renderAppShell(root, path, renderAdminOverview);
   else if (path === "/admin/users") renderAppShell(root, path, renderAdminUsers);
