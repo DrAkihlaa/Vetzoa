@@ -914,3 +914,24 @@ body.study-immersive .study-banner{top:64px}
   .study-drawer.state-idle .study-cta{flex:1}
   .study-fb-title{flex:1;min-width:0;font-size:1rem}
 }
+
+/* مناوبة الطوارئ */
+.monitor{--sig:#3ee6a0;background:#08131a;color:#cfe3ea;border:1px solid #23404d;border-radius:14px;padding:.7rem .9rem;margin-bottom:var(--space-4);text-align:start}
+.monitor.is-warn{--sig:#ffc14d}.monitor.is-crit{--sig:#ff6370}
+.mon-head,.mon-foot{display:flex;justify-content:space-between;align-items:center;gap:10px;font-size:.8rem}.mon-head strong{color:var(--sig)}
+.mon-screen{display:flex;align-items:center;gap:12px;direction:ltr}
+.mon-ecg{flex:1;min-width:0;height:56px}
+.mon-ecg path{fill:none;stroke:var(--sig);stroke-width:2;vector-effect:non-scaling-stroke;animation:ecg var(--speed) linear infinite}
+@keyframes ecg{to{transform:translateX(-100px)}}
+.mon-bpm{text-align:center;color:var(--sig);line-height:1.1}.mon-bpm b{display:block;font-size:1.6rem}.mon-bpm small{font-size:.65rem}
+.mon-bar{flex:1;height:5px;background:#1b303b;border-radius:9px;overflow:hidden}.mon-bar i{display:block;height:100%;background:var(--sig);transition:width .5s}
+.monitor.fx-attack{animation:stShake 460ms ease-in-out}
+.st-sure{border:2px solid var(--border-subtle)}.st-sure.on{border-color:var(--orange);color:var(--orange)}
+.study-calib{font-size:.9rem;color:var(--text-secondary);margin-top:var(--space-4)}
+@media (prefers-reduced-motion:reduce){.mon-ecg path,.monitor.fx-attack{animation:none}}
+
+.cast-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(160px,1fr));gap:12px}
+.cast-card{display:flex;flex-direction:column;align-items:center;text-align:center;gap:6px}.cast-card h2{margin:0}
+.cast-card.mine{border-color:var(--green)}.cast-card .btn{margin-top:auto}
+.cast-says{font-weight:800;font-size:.85rem}
+.mon-buddy{display:flex}

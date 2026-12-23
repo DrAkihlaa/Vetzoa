@@ -1,12 +1,13 @@
 /**
- * AKHILLA | وضع المذاكرة: "دكتور ضد المرض" (study-game.js)
- * كل اختبار = حالة حيوان مريض. الإجابة الصح ضربة للمرض، والغلط هجوم على المريض.
+ * AKHILLA | وضع المذاكرة: "مناوبة الطوارئ" (study-game.js)
+ * كل اختبار = حالة في الطوارئ. الصح بيقدّم العلاج، والغلط بيقلل استقرار الحالة.
  */
 import {
   normalizeQuestion, gradeSingleQuestion, evaluateExamAttempt, buildExamAttemptPayload,
   canAiGradeEssay, buildEssayGradingPrompt, parseAiGradingResponse,
   detectTextDirection, optionIndexToLetter
 } from "./exam-engine.js";
+import { avatar, getBuddy } from "./characters.js";
 
 const MAX_XRAY = 2;       // أشعة (50:50)
 const MAX_CONSULT = 2;    // استشارة زميل
@@ -14,18 +15,11 @@ const MAX_TRIES = 3;      // أقصى مرات يرجع فيها نفس السؤ
 const DRAFT_PREFIX = "akhilla_study_draft_";
 const CALM_KEY = "akhilla_study_calm";
 
-const PATIENTS = [
-  { emoji: "🐶", name: "الكلب بندق" }, { emoji: "🐱", name: "القطة مشمش" },
-  { emoji: "🐮", name: "البقرة قشطة" }, { emoji: "🐴", name: "الحصان برق" },
-  { emoji: "🐑", name: "الخروف فلفل" }, { emoji: "🐰", name: "الأرنب لوز" }
-];
-// أمراض خيالية عمدًا: مفيش معلومة طبية ممكن تتفهم غلط
-const DISEASES = ["فيروس النسيان", "بكتيريا اللخبطة", "طفيل التأجيل", "فطر السرحان", "ميكروب التوتر"];
-
-const PRAISE_OK = ["ضربة في الجون يا دكتور 🎯", "تشخيص ممتاز 💪", "العلاج شغال ⚡", "كده المريض بيتحسن 🌟"];
-const PRAISE_COMBO = ["ضربة قاضية 🔥", "المرض مش ملاحق عليك 🚀", "دكتور بجد 👑"];
-const PRAISE_RETRY = ["المرة دي ثبتت في دماغك 🧠", "اتعلمت من الغلطة وعالجتها ✅"];
-const PRAISE_WRONG = ["المرض هجم! اقرا الشرح ورد عليه", "ولا يهمك، الغلطة دي هتثبت المعلومة 💡", "قريبة، هتقابلك تاني عشان تخلص عليها"];
+const PRAISE_OK = ["إجابة صحيحة", "قرار سليم", "تمام يا دكتور"];
+const PRAISE_COMBO = ["سلسلة قوية", "أداء ثابت تحت الضغط"];
+const PRAISE_RETRY = ["اتصلّحت من أول الغلطة"];
+const PRAISE_WRONG = ["غلط. اقرا الشرح قبل ما تكمّل", "غلط، وهيرجع لك في المراجعة"];
+const rankOf = (pct) => (pct >= 90 ? "استشاري" : pct >= 75 ? "أخصائي" : pct >= 55 ? "طبيب مقيم" : "طبيب امتياز");
 
 // اختيارات بتشاور على مكانها أو على اختيارات تانية: ممنوع تتخلط
 const ORDER_SENSITIVE = /(all|none|both)\s+(of\s+)?(the\s+)?(above|these|them|previous)|\b(all|none) of\b|\babove\b|\b[A-F]\s*(and|&|or|\+)\s*[A-F]\b|\bboth\s+[A-F]\b|(كل|جميع)\s+(ما|مما)|ما\s+سبق|مما\s+سبق|لا\s+شيء|لا\s+توجد|كلاهما|كليهما|(^|\s)[أابجد]\s*و\s*[أابجد]($|\s)/i;
@@ -61,7 +55,7 @@ function flattenItems(questions, passageLabel) {
 }
 
 export function createStudyRunner(app) {
-  const { esc, t, ico, pick, safeUrl, mascot, toast, openModal, api } = app;
+  const { esc, t, ico, pick, safeUrl, toast, openModal, api } = app;
 
   const isCalm = () => { try { return localStorage.getItem(CALM_KEY) === "on"; } catch { return false; } };
   const setCalm = (on) => { try { localStorage.setItem(CALM_KEY, on ? "on" : "off"); } catch { /* ignore */ } };
@@ -71,7 +65,7 @@ export function createStudyRunner(app) {
     if (isCalm()) return;
     const el = document.createElement("div");
     el.className = `study-banner tone-${tone}`;
-    el.innerHTML = `<span class="study-banner-emoji">${emoji}</span><strong>${esc(text)}</strong>`;
+    el.innerHTML = `<strong>${esc(text)}</strong>`;
     document.body.appendChild(el);
     setTimeout(() => el.remove(), 1900);
   }
@@ -88,24 +82,19 @@ export function createStudyRunner(app) {
   }
 
   function openHelp(maxHearts, onClose) {
-    const item = (icon, title, body) => `<div class="study-help-item"><div class="study-help-ico">${icon}</div><div><h4>${title}</h4><p>${body}</p></div></div>`;
+    const item = (icon, title, body) => `<div class="study-help-item"><div><h4>${title}</h4><p>${body}</p></div></div>`;
     openModal({
       title: "إزاي بتلعب؟",
       panelClass: "study-help-panel",
       bodyHtml: `<div class="study-help">
-        <p class="study-help-lead">كل اختبار <b>حالة مريضة</b> وانت الدكتور. ده <b>تدريب مش امتحان</b>: بعد كل سؤال بتعرف الصح وتقرا الشرح.</p>
-        ${item("🦠", "دم المرض", "كل إجابة صح ضربة للمرض. لما دمه يخلص، المريض يخف. من <b>٣ صح ورا بعض</b> ضرباتك تبقى قاضية.")}
-        ${maxHearts === 0
-          ? item("🧘", "من غير قلوب", "الاختبار ده متضبط من غير قلوب، فالغلط مش بيخصم حاجة.")
-          : item("❤️", `صحة المريض (${maxHearts} قلوب)`, "الغلط أو التخطي بيخلي المرض يهاجم فتخسر قلب. كل <b>٥ صح ورا بعض</b> بترجّع قلب.")}
-        ${item("😡", "هياج المرض", "في آخر ٣ أسئلة المرض بيهيج. ركّز وخلّص عليه.")}
-        ${item("🩻", `أشعة (${MAX_XRAY} مرات)`, "في أسئلة الاختيار من متعدد: بتشيل اختيارين غلط.")}
-        ${item("🧑‍⚕️", `استشارة زميل (${MAX_CONSULT} مرات)`, "زميلك يستبعد اختيار غلط، أو يقولك أول حرف في المصطلح، أو نقطة من إجابة المقالي.")}
-        ${item("⚔️", "جولة الأخطاء", `اللي غلطت فيه أو استعنت فيه بيرجعلك في الآخر لحد ما تجيبه صح (بحد أقصى ${MAX_TRIES} مرات).`)}
-        ${item("⚡", "الـ XP", "العداد فوق هو <b>XP الجولة الحقيقي</b>: دقتك من أول محاولة + مكافأة الكومبو. رصيدك بيزيد <b>بس بالفرق</b> لو كسرت أحسن جولة ليك في نفس الاختبار.")}
-        ${item("🧘", "الوضع الهادي", "من غير معركة ولا قلوب ولا مؤثرات، لو عايز تذاكر بهدوء.")}
-        ${item("💾", "الحفظ", "جولتك بتتحفظ لوحدها على الجهاز ده، وتقدر تكمّلها بعدين.")}
-        <button type="button" class="btn btn-primary btn-block mt-3" id="study-help-ok">فهمت، يلا نعالج</button>
+        <p class="study-help-lead">انت <b>النبطشي</b> في الطوارئ. ده تدريب: بعد كل سؤال بتشوف الإجابة والشرح.</p>
+        ${item("", "شاشة المراقبة", "الإجابة الصح بتقدّم العلاج. الغلط أو التخطي بيقلل استقرار الحالة، والنبض بيسرع.")}
+        ${maxHearts ? item("", "هامش الخطأ", `عندك ${maxHearts} أخطاء مسموحة.`) : ""}
+        ${item("", "مدى ثقتك", "لو جاوبت «وأنا متأكد» وغلطت بتخسر الضعف. و3 إجابات واثقة صح ورا بعض بترجّع خطأ.")}
+        ${item("", "الأدوات", `استبعاد اختيارين (${MAX_XRAY}) واستشارة زميل (${MAX_CONSULT}).`)}
+        ${item("", "مراجعة الأخطاء", `اللي غلطت فيه بيرجع في الآخر (بحد أقصى ${MAX_TRIES} مرات).`)}
+        ${item("", "XP", "دقة أول محاولة + مكافأة السلسلة. رصيدك بيزيد بالفرق عن أحسن مرة ليك.")}
+        <button type="button" class="btn btn-primary btn-block mt-3" id="study-help-ok">فهمت</button>
       </div>`,
       onMount: (close) => { document.getElementById("study-help-ok").onclick = () => { close(); onClose?.(); }; }
     });
@@ -131,12 +120,13 @@ export function createStudyRunner(app) {
     const byKey = new Map(items.map((it) => [it.key, it]));
     const total = items.length;
     const maxHearts = app.getStudyHearts(exam);
-    const patient = PATIENTS[hashOf(exam.id) % PATIENTS.length];
-    const disease = DISEASES[hashOf(exam.id + "d") % DISEASES.length];
     const examTitle = pick(exam, "title");
     const maxXp = exam.xpReward !== undefined && exam.xpReward !== null ? Math.max(0, Number(exam.xpReward)) : 80;
     const signature = `${total}:${hashOf(JSON.stringify(questions))}`;
     const draftKey = `${DRAFT_PREFIX}${uid}_${exam.id}`;
+    const weakKey = `akhilla_study_weak_${uid}_${exam.id}`;
+    const readWeak = () => { try { const w = JSON.parse(localStorage.getItem(weakKey) || "null"); return w?.sig === signature ? w.keys.filter((k) => byKey.has(k)) : []; } catch { return []; } };
+    const storeWeak = (keys) => { try { localStorage.setItem(weakKey, JSON.stringify({ sig: signature, keys })); } catch { /* ignore */ } };
 
     const freshState = () => ({
       sig: signature,
@@ -151,7 +141,7 @@ export function createStudyRunner(app) {
       assisted: {},              // key -> استعان بمساعدة
       hints: {},                 // key -> نص استشارة الزميل
       firstAnswers: questions.map((q) => (q.type === "passage" ? new Array(q.subQuestions.length).fill(null) : null)),
-      selfRatings: {}, aiGrades: {},
+      selfRatings: {}, aiGrades: {}, sure: false, sureTotal: 0, sureRight: 0, sureRun: 0, traps: [], drill: 0,
       hearts: maxHearts, unlimited: false, combo: 0, bestCombo: 0,
       xray: MAX_XRAY, consult: MAX_CONSULT, raged: false, elapsed: 0
     });
@@ -170,7 +160,7 @@ export function createStudyRunner(app) {
 
     const elapsedSec = () => S.elapsed + (startedAt ? Math.round((Date.now() - startedAt) / 1000) : 0);
     const save = () => {
-      if (!started || finished) return;
+      if (!started || finished || S.drill) return;
       try {
         localStorage.setItem(draftKey, JSON.stringify({ ...S, elapsed: elapsedSec(), phase: S.phase === "checking" ? "answering" : S.phase }));
       } catch { /* التخزين ممتلئ أو مقفول: اللعب يكمل عادي */ }
@@ -197,7 +187,7 @@ export function createStudyRunner(app) {
     const viewKey = () => `${entry().key}#${entry().isRetry ? S.tries[entry().key] || 1 : 0}`;
     const liveEval = () => evaluateExamAttempt(questions, S.firstAnswers, S.selfRatings, S.aiGrades);
     const runXp = (evalRes = liveEval()) => (maxXp > 0 ? Math.round((evalRes.percentage / 100) * maxXp) + comboBonusFor(S.bestCombo) : 0);
-    const curedRatio = () => Object.values(S.damage).reduce((a, b) => a + b, 0) / total;
+    const curedRatio = () => Object.values(S.damage).reduce((a, b) => a + b, 0) / (S.drill || total);
     const heartsActive = () => maxHearts > 0 && !isCalm() && !S.unlimited;
     const isRage = () => !isCalm() && !S.inRetry && S.phase !== "interstitial" && total >= 6 && S.index >= S.queue.length - 3;
 
@@ -236,6 +226,13 @@ export function createStudyRunner(app) {
       const assisted = Boolean(S.assisted[viewKey()]);
       grade._assisted = assisted;
       grade._skipped = skipped;
+      const sure = S.sure && !skipped;
+      grade._sure = sure;
+      if (sure) {
+        S.sureTotal++;
+        if (grade.status === "correct") { S.sureRight++; S.sureRun++; if (heartsActive() && S.sureRun % 3 === 0 && S.hearts < maxHearts) { S.hearts++; toast("3 إجابات واثقة صح: استرجعت خطأ", "success"); } }
+        else { S.sureRun = 0; if (grade.status === "wrong" && !S.traps.includes(key)) S.traps.push(key); }
+      }
       lostHeart = false;
 
       if (grade.status === "correct") {
@@ -248,10 +245,9 @@ export function createStudyRunner(app) {
           S.bestCombo = Math.max(S.bestCombo, S.combo);
           fx = S.combo >= 3 ? "crit" : "hit";
           app.playSound(S.combo >= 3 ? "combo" : "correct");
-          if (S.combo === 3) banner("🔥", "ضربة قاضية! كومبو ×3", "hot");
-          else if (S.combo === 5) banner("⚡", "كومبو ×5: المرض بيترنح", "blaze");
-          else if (S.combo === 10) banner("👑", "كومبو ×10: أسطورة", "legend");
-          if (heartsActive() && S.combo % 5 === 0 && S.hearts < maxHearts) { S.hearts++; toast("❤️ المريض استرد قلب بسبب الكومبو", "success"); }
+          if (S.combo === 3) banner("", "3 صح ورا بعض", "hot");
+          else if (S.combo === 5) banner("", "5 ورا بعض: الحالة بتستجيب", "blaze");
+          else if (S.combo === 10) banner("", "10 ورا بعض: أداء استشاري", "legend");
         }
       } else if (grade.status === "partial") {
         S.damage[key] = Math.max(S.damage[key] || 0, 0.5);
@@ -259,13 +255,14 @@ export function createStudyRunner(app) {
         queueForReview(key);
       } else {
         S.combo = 0; fx = "attack"; app.playSound("wrong");
-        if (heartsActive() && S.hearts > 0) { S.hearts--; lostHeart = true; }
+        if (heartsActive() && S.hearts > 0) { S.hearts = Math.max(0, S.hearts - (sure ? 2 : 1)); lostHeart = true; }
         if (!isCalm()) navigator.vibrate?.([30, 40, 30]);
         queueForReview(key);
       }
       S.grade = grade;
       S.phase = "feedback";
       gained = Math.max(0, runXp() - xpBefore);
+      if (S.drill) gained = 0;
       if (gained > 0) app.xpPop(gained);
       save();
       renderStep();
@@ -363,9 +360,9 @@ export function createStudyRunner(app) {
     }
 
     function goTo(index) {
-      S.index = index; S.phase = "answering"; S.answer = null; S.grade = null;
+      S.index = index; S.phase = "answering"; S.answer = null; S.grade = null; S.sure = false;
       fx = ""; freshQ = true; gained = 0; lostHeart = false;
-      if (isRage() && !S.raged) { S.raged = true; banner("😡", `${disease} هاج! آخر ٣ ضربات`, "hot"); app.playSound("wrong"); }
+      if (isRage() && !S.raged) { S.raged = true; banner("", "آخر 3 قرارات في الحالة", "hot"); app.playSound("wrong"); }
       save(); renderStep(); window.scrollTo({ top: 0, behavior: "smooth" });
     }
 
@@ -386,9 +383,9 @@ export function createStudyRunner(app) {
       if (S.phase !== "feedback" || finished) return;
       if (!heartsActive() || S.hearts > 0) return proceed();
       openModal({
-        title: `💔 ${patient.name} تعب جدًا`,
+        title: "الحالة حرجة",
         panelClass: "levelup-panel",
-        bodyHtml: `<div class="levelup"><div class="mascot-bob">${mascot("sad", 118)}</div><h2>لسه نقدر ننقذه!</h2><p class="text-sm text-muted">تحب تكمّل إزاي؟</p><div class="stack mt-4"><button type="button" class="btn btn-primary btn-block" id="study-continue-free">∞ كمّل من غير قلوب</button><button type="button" class="btn btn-secondary btn-block" id="study-restart-fresh">🔁 ابدأ الحالة من جديد</button><button type="button" class="btn btn-outline btn-block" id="study-end-now">إنهاء وحفظ النتيجة</button></div></div>`,
+        bodyHtml: `<div class="levelup"><h2>خلصت هامش الخطأ</h2><p class="text-sm text-muted">تحب تكمّل إزاي؟</p><div class="stack mt-4"><button type="button" class="btn btn-primary btn-block" id="study-continue-free">كمّل من غير حد للأخطاء</button><button type="button" class="btn btn-secondary btn-block" id="study-restart-fresh">ابدأ الحالة من جديد</button><button type="button" class="btn btn-outline btn-block" id="study-end-now">إنهاء وحفظ النتيجة</button></div></div>`,
         onMount: (close) => {
           document.getElementById("study-continue-free").onclick = () => { S.unlimited = true; close(); proceed(); };
           document.getElementById("study-restart-fresh").onclick = () => { close(); restart(); };
@@ -404,9 +401,9 @@ export function createStudyRunner(app) {
 
     function confirmExit() {
       openModal({
-        title: "هتسيب المريض؟",
+        title: "هتسيب النبطشية؟",
         bodyHtml: `<p class="text-sm mb-4">جولتك محفوظة على الجهاز ده، وتقدر تكمّلها من نفس المكان.</p>
-          <div class="modal-footer"><button type="button" class="btn btn-outline" id="study-exit">حفظ وخروج</button><button type="button" class="btn btn-primary" id="study-stay">كمّل العلاج</button></div>`,
+          <div class="modal-footer"><button type="button" class="btn btn-outline" id="study-exit">حفظ وخروج</button><button type="button" class="btn btn-primary" id="study-stay">كمّل</button></div>`,
         onMount: (close) => {
           document.getElementById("study-stay").onclick = close;
           document.getElementById("study-exit").onclick = () => { close(); save(); window.location.hash = "#/exams"; };
@@ -419,6 +416,8 @@ export function createStudyRunner(app) {
       if (finished) return;
       const seconds = Math.max(1, elapsedSec());
       finished = true;
+      if (S.drill) return finishDrill();
+      storeWeak([...new Set([...S.traps, ...S.weak])]);
       const evalRes = liveEval();
       const run = runXp(evalRes);
       container.innerHTML = `<div class="study-wrap"><div class="card study-interstitial"><div class="spinner" style="margin:0 auto 1rem;"></div><strong>جاري حفظ الجولة...</strong></div></div>`;
@@ -447,44 +446,51 @@ export function createStudyRunner(app) {
       renderSummary({ evalRes, run, earned, previousBest, savedId, problem, seconds });
     }
 
+    function finishDrill() {
+      // لسه غلط = اللي لسه مستني مراجعة أو ما اتحلش صح
+      const keys = S.queue.map((x) => x.key);
+      const left = readWeak().filter((k) => keys.includes(k) && S.damage[k] !== 1);
+      storeWeak(left);
+      document.body.classList.remove("study-immersive");
+      container.innerHTML = `<div class="study-wrap study-wrap-end"><div class="card study-summary"><h1 class="study-rank-title">خلصت مراجعة أخطائك</h1><p class="study-rank-line">${left.length ? `فاضل ${left.length} محتاجين مراجعة كمان` : "صلّحتهم كلهم"}</p><p class="study-calib">جولة تدريب: من غير XP.</p><a href="#/exams" class="btn btn-primary mt-4">${esc(t("backToExams"))}</a></div></div>`;
+    }
+
     function renderSummary({ evalRes, run, earned, previousBest, savedId, problem, seconds }) {
       const ratio = curedRatio();
       const cured = ratio >= 0.999;
       const pct = evalRes.percentage;
-      const stars = pct >= 75 ? 3 : pct >= 55 ? 2 : 1;
-      const headline = cured ? `${patient.name} خف تمامًا!` : ratio >= 0.6 ? `${patient.name} بيتحسن` : `${patient.name} محتاج جلسة تانية`;
-      const line = cured ? `قضيت على ${disease} 🎉` : `فاضل ${Math.round((1 - ratio) * 100)}% من ${disease}`;
-      const weakItems = S.weak.map((k) => byKey.get(k));
+      const headline = cured ? "الحالة خرجت بسلام" : ratio >= 0.6 ? "الحالة في تحسن" : "الحالة محتاجة متابعة";
+      const line = `تقييمك في النبطشية: ${rankOf(pct)}`;
+      const calib = S.sureTotal ? `قلت «متأكد» ${S.sureTotal} مرة وطلع صح ${S.sureRight}.${S.traps.length ? " راجع الأخطاء الواثقة الأول، دي أخطر حاجة في الامتحان." : ""}` : "";
+      const weakItems = [...S.traps, ...S.weak.filter((k) => !S.traps.includes(k))].map((k) => byKey.get(k));
       const xpNote = !savedId
         ? `الجولة متحفظتش، فالـ XP لسه متضافش. ${esc(problem)}`
         : earned > 0
           ? previousBest ? `رقم قياسي جديد! أحسن جولة ليك كانت ${previousBest} XP، واتضاف الفرق.` : "أول علاج للحالة دي: الـ XP كله اتضاف."
           : `أحسن جولة ليك ${previousBest} XP. اكسرها عشان رصيدك يزيد.`;
       container.innerHTML = `<div class="study-wrap study-wrap-end"><div class="card study-summary animate-in">
-        <div class="study-end-patient ${cured ? "cured" : ""}">${patient.emoji}</div>
-        <div class="study-stars" aria-label="${stars} من 3 نجوم">${[1, 2, 3].map((n) => `<span class="study-star ${n <= stars ? "on" : ""}" style="--d:${n * 260}ms">★</span>`).join("")}</div>
         <h1 class="study-rank-title">${esc(headline)}</h1>
         <p class="study-rank-line">${esc(line)}</p>
         <div class="study-ring" style="--pct:${pct}"><div class="study-ring-inner"><strong id="sum-acc">${pct}%</strong><span>دقة أول محاولة</span></div></div>
-        <p class="page-subtitle mb-2">${esc(examTitle)}</p>
+        <p class="page-subtitle mb-2">${esc(examTitle)}</p>${calib ? `<p class="study-calib">${calib}</p>` : ""}
         <div class="study-summary-stats">
-          <div class="study-stat-tile combo"><span class="text-xs fw-bold">أعلى كومبو</span><strong>🔥 ×${S.bestCombo}</strong></div>
+          <div class="study-stat-tile combo"><span class="text-xs fw-bold">أطول سلسلة</span><strong>×${S.bestCombo}</strong></div>
           <div class="study-stat-tile time"><span class="text-xs fw-bold">الوقت</span><strong>${clock(seconds)}</strong></div>
           <div class="study-stat-tile weak"><span class="text-xs fw-bold">محتاجة مراجعة</span><strong>${S.weak.length}</strong></div>
           <div class="study-stat-tile xp"><span class="text-xs fw-bold">XP الجولة</span><strong id="sum-xp">${run}</strong><small>اتضاف +${earned}</small></div>
         </div>
-        ${weakItems.length ? `<div class="study-weak-list"><h3>🎯 راجع دول قبل الامتحان</h3>${weakItems.slice(0, 6).map((it) => `<div class="study-weak-item" dir="auto"><span class="study-q-num">${esc(it.label)}</span><span>${esc(String(it.question.q || "").slice(0, 110))}</span></div>`).join("")}${weakItems.length > 6 ? `<p class="text-xs text-muted">+ ${weakItems.length - 6} تانيين</p>` : ""}</div>` : `<p class="study-weak-none">🎉 مفيش ولا سؤال محتاج مراجعة!</p>`}
+        ${weakItems.length ? `<div class="study-weak-list"><h3>راجع دول قبل الامتحان</h3>${weakItems.slice(0, 6).map((it) => `<div class="study-weak-item" dir="auto"><span class="study-q-num">${esc(it.label)}</span><span>${S.traps.includes(it.key) ? "<b>خطأ واثق:</b> " : ""}${esc(String(it.question.q || "").slice(0, 110))}</span></div>`).join("")}${weakItems.length > 6 ? `<p class="text-xs text-muted">+ ${weakItems.length - 6} تانيين</p>` : ""}</div>` : `<p class="study-weak-none">مفيش ولا سؤال محتاج مراجعة!</p>`}
         <p class="study-xp-breakdown">${xpNote}</p>
         <div class="flex-row flex-wrap mt-4" style="justify-content:center;gap:10px;">
           ${savedId ? "" : `<button type="button" class="btn btn-primary" id="study-retry-save">حاول الحفظ تاني</button>`}
-          <button type="button" class="btn ${savedId ? "btn-primary" : "btn-secondary"}" id="study-replay-btn">🔁 العب تاني</button>
+          <button type="button" class="btn ${savedId ? "btn-primary" : "btn-secondary"}" id="study-replay-btn">نبطشية جديدة</button>
           ${savedId ? `<a href="#/exams/review/${encodeURIComponent(savedId)}" class="btn btn-outline">${ico("eye", "ico-sm")} عرض الامتحان متصحح</a>` : ""}
           <a href="#/exams" class="btn btn-secondary">← ${esc(t("backToExams"))}</a>
         </div></div></div>`;
       document.body.classList.remove("study-immersive");
       app.playSound("win");
       if (!isCalm()) {
-        app.confetti(cured ? 220 : stars * 45, 2900);
+        if (cured && pct >= 90) app.confetti(60, 1500);
         countUp(container.querySelector("#sum-acc"), pct, { suffix: "%" });
         countUp(container.querySelector("#sum-xp"), run);
       }
@@ -495,17 +501,17 @@ export function createStudyRunner(app) {
     /* ---------- العرض ---------- */
     function arenaHtml() {
       if (isCalm()) return "";
-      const hp = Math.max(0, Math.round((1 - curedRatio()) * 100));
-      const health = maxHearts > 0 && !S.unlimited ? S.hearts / maxHearts : 1;
-      const mood = hp === 0 ? "cured" : health > 0.6 ? "ok" : health > 0.2 ? "tired" : "sick";
-      const moodText = { cured: "خف! 🎉", ok: "متماسك", tired: "تعبان", sick: "حالته حرجة" }[mood];
-      const hearts = maxHearts === 0 ? "" : S.unlimited ? `<span class="study-hearts unlimited">∞ ❤️</span>`
-        : `<span class="study-hearts" aria-label="القلوب المتبقية ${S.hearts}">${Array.from({ length: maxHearts }, (_, i) => `<span class="study-heart ${i < S.hearts ? "full" : "lost"}">${i < S.hearts ? "❤️" : "🖤"}</span>`).join("")}</span>`;
-      return `<div class="battle ${isRage() ? "rage" : ""} ${fx ? `fx-${fx}` : ""}">
-        <div class="battle-side patient mood-${mood}"><div class="battle-sprite">${patient.emoji}</div><strong>${esc(patient.name)}</strong><small>${moodText}</small>${hearts}</div>
-        <div class="battle-vs">${fx === "crit" ? "💥" : fx === "hit" ? "💉" : fx === "attack" ? "⚡" : "🩺"}</div>
-        <div class="battle-side foe"><div class="battle-sprite">${hp === 0 ? "💫" : "🦠"}</div><strong>${esc(disease)}</strong>
-          <div class="battle-hp" role="progressbar" aria-label="دم المرض" aria-valuenow="${hp}" aria-valuemin="0" aria-valuemax="100"><div style="width:${hp}%"></div></div><small>${isRage() ? "😡 هايج" : `دم المرض ${hp}%`}</small></div>
+      const progress = Math.round(curedRatio() * 100);
+      const limited = maxHearts > 0 && !S.unlimited;
+      const health = limited ? S.hearts / maxHearts : 1;
+      const state = health > 0.6 ? "ok" : health > 0.2 ? "warn" : "crit";
+      const label = { ok: "مستقرة", warn: "محتاجة انتباه", crit: "حرجة" }[state];
+      const bpm = { ok: 88, warn: 124, crit: 162 }[state];
+      const beat = "l18 0 l5 -5 l5 5 l8 0 l4 5 l6 -30 l6 40 l5 -15 l12 0 l8 -8 l8 8 l15 0";
+      return `<div class="monitor is-${state} ${fx ? `fx-${fx}` : ""}">
+        <div class="mon-head"><span>استقرار الحالة</span><strong>${label}</strong></div>
+        <div class="mon-screen"><span class="mon-buddy" title="${getBuddy().name}">${avatar(getBuddy().id, 52)}</span><svg class="mon-ecg" viewBox="0 0 400 60" preserveAspectRatio="none" aria-hidden="true" style="--speed:${(240 / bpm).toFixed(2)}s"><path d="M0 35 ${Array(6).fill(beat).join(" ")}"/></svg><div class="mon-bpm"><b>${bpm}</b><small>نبضة/د</small></div></div>
+        <div class="mon-foot"><span>تقدّم العلاج ${progress}%</span><div class="mon-bar" role="progressbar" aria-valuenow="${progress}" aria-valuemin="0" aria-valuemax="100"><i style="width:${progress}%"></i></div>${limited ? `<span>هامش الخطأ ${S.hearts}/${maxHearts}</span>` : ""}</div>
       </div>`;
     }
 
@@ -542,34 +548,39 @@ export function createStudyRunner(app) {
     }
 
     function drawerHtml(q) {
-      const explain = q.explanation ? `<div class="study-fb-exp"><strong>💡 الشرح:</strong> ${esc(q.explanation)}</div>` : "";
-      if (S.phase === "answering") return `<div class="study-drawer state-idle"><div class="study-drawer-inner"><button type="button" class="btn btn-secondary" id="st-skip-btn">تخطي</button><button type="button" class="btn btn-primary study-cta" id="st-check-btn" ${hasInput(q) ? "" : "disabled"}>${ico("check", "ico-sm")} تحقق من الإجابة</button></div></div>`;
+      const explain = q.explanation ? `<div class="study-fb-exp"><strong>الشرح:</strong> ${esc(q.explanation)}</div>` : "";
+      if (S.phase === "answering") return `<div class="study-drawer state-idle"><div class="study-drawer-inner"><button type="button" class="btn btn-secondary" id="st-skip-btn">تخطي</button><button type="button" class="btn btn-outline study-cta" id="st-check-btn" ${hasInput(q) ? "" : "disabled"}>جاوب، مش متأكد</button><button type="button" class="btn btn-primary study-cta" id="st-sure-btn" ${hasInput(q) ? "" : "disabled"}>جاوب وأنا متأكد</button></div></div>`;
       if (S.phase === "checking") return `<div class="study-drawer state-checking"><div class="study-drawer-inner" style="justify-content:center;gap:14px;"><div class="spinner" style="width:28px;height:28px;"></div><strong>جاري تصحيح AI...</strong></div></div>`;
       if (S.phase === "await_self") return `<div class="study-drawer state-partial"><div class="study-drawer-inner study-drawer-col"><div class="study-fb-body"><strong>قارن إجابتك بالإجابة النموذجية</strong>${correctAnswerHtml(q, S.grade)}${explain}</div><div class="self-grade-group"><button type="button" class="self-grade-btn active-full" data-st-rate="1">✓ صح كاملة</button><button type="button" class="self-grade-btn active-partial" data-st-rate="0.5">◐ صح جزئي</button><button type="button" class="self-grade-btn active-zero" data-st-rate="0">✕ غلط، هعيدها</button></div></div></div>`;
       const st = S.grade?.status || "wrong";
       const title = st === "correct"
-        ? S.grade._assisted ? "صح بمساعدة، هتقابلك تاني 👀" : entry().isRetry ? pickRand(PRAISE_RETRY) : S.combo >= 3 ? `${pickRand(PRAISE_COMBO)} (×${S.combo})` : pickRand(PRAISE_OK)
-        : st === "partial" ? "ضربة جزئية" : S.grade?._skipped ? "تم التخطي" : pickRand(PRAISE_WRONG);
-      const chips = `${gained > 0 ? `<span class="study-gain-chip">+${gained} XP</span>` : ""}${lostHeart ? `<span class="study-gain-chip loss">−1 ❤️</span>` : ""}`;
+        ? S.grade._assisted ? "صح بمساعدة، هيرجع لك" : entry().isRetry ? pickRand(PRAISE_RETRY) : S.combo >= 3 ? `${pickRand(PRAISE_COMBO)} (×${S.combo})` : pickRand(PRAISE_OK)
+        : st === "partial" ? "إجابة جزئية" : S.grade?._skipped ? "تم التخطي" : pickRand(PRAISE_WRONG);
+      const chips = `${gained > 0 ? `<span class="study-gain-chip">+${gained} XP</span>` : ""}${lostHeart ? `<span class="study-gain-chip loss">الاستقرار ↓</span>` : ""}`;
       const last = S.index >= S.queue.length - 1;
-      const label = !last ? "السؤال التالي ←" : S.retry.length ? `جولة الأخطاء (${S.retry.length}) ←` : "عرض النتيجة ←";
-      return `<div class="study-drawer state-${st === "correct" ? "correct" : st === "partial" ? "partial" : "wrong"} animate-drawer"><div class="study-drawer-inner study-drawer-fb"><div class="study-fb-body"><div class="study-fb-head"><div class="study-fb-badge">${st === "correct" ? "✓" : st === "partial" ? "◐" : "✕"}</div><div class="study-fb-mascot">${mascot(st === "correct" ? "cheer" : st === "partial" ? "think" : "sad", 48)}</div><h3 class="study-fb-title">${esc(title)}</h3>${chips}</div>${correctAnswerHtml(q, S.grade)}${explain}</div><button type="button" class="btn ${st === "correct" ? "btn-success" : "btn-primary"} study-cta" id="st-next-btn">${esc(label)}</button></div></div>`;
+      const label = !last ? "السؤال التالي ←" : S.retry.length ? `مراجعة الأخطاء (${S.retry.length}) ←` : "عرض النتيجة ←";
+      return `<div class="study-drawer state-${st === "correct" ? "correct" : st === "partial" ? "partial" : "wrong"} animate-drawer"><div class="study-drawer-inner study-drawer-fb"><div class="study-fb-body"><div class="study-fb-head"><div class="study-fb-badge">${st === "correct" ? "✓" : st === "partial" ? "◐" : "✕"}</div><h3 class="study-fb-title">${esc(title)}</h3>${chips}</div>${correctAnswerHtml(q, S.grade)}${explain}</div><button type="button" class="btn ${st === "correct" ? "btn-success" : "btn-primary"} study-cta" id="st-next-btn">${esc(label)}</button></div></div>`;
     }
 
     function renderIntro(draft) {
       container.innerHTML = `<div class="study-wrap study-wrap-end"><div class="card study-intro animate-in">
         <a href="#/exams" class="btn btn-secondary btn-icon study-intro-close" aria-label="رجوع">${ico("x", "ico-sm")}</a>
-        <div class="battle intro"><div class="battle-side patient mood-tired"><div class="battle-sprite">${patient.emoji}</div></div><div class="battle-vs">🩺</div><div class="battle-side foe"><div class="battle-sprite">🦠</div></div></div>
-        <span class="badge badge-gold">دكتور ضد المرض</span>
-        <h1 class="study-intro-title">${esc(patient.name)} محتاجك!</h1>
-        <p class="study-intro-note">عنده <b>${esc(disease)}</b>. جاوب صح عشان تعالجه.</p>
+        <div>${avatar(getBuddy().id, 104)}</div>
+        <a href="#/characters" class="text-xs fw-bold">${getBuddy().name} معاك. غيّر رفيقك</a>
+        <h1 class="study-intro-title">نبطشية الطوارئ</h1>
+        <p class="study-intro-note">كل إجابة قرار بيأثر على استقرارها.</p>
         <p class="page-subtitle">${esc(examTitle)}${subjectLabel ? ` • ${esc(subjectLabel)}` : ""}</p>
-        <div class="study-chips"><span class="study-chip">${total} سؤال</span>${maxHearts ? `<span class="study-chip">❤️ ${maxHearts}</span>` : ""}<span class="study-chip">🩻 × ${MAX_XRAY}</span><span class="study-chip">🧑‍⚕️ × ${MAX_CONSULT}</span></div>
-        <label class="study-calm"><input type="checkbox" id="study-calm" ${isCalm() ? "checked" : ""}/> <span>🧘 وضع هادي (من غير معركة ولا قلوب)</span></label>
-        <button type="button" class="btn btn-secondary study-help-link" id="study-help-open">❓ إزاي بتلعب؟</button>
-        ${draft ? `<button type="button" class="btn btn-primary btn-block study-cta study-start-btn" id="study-resume">كمّل العلاج (سؤال ${draft.index + 1}/${draft.queue.length})</button><button type="button" class="btn btn-outline btn-block" id="study-start">ابدأ الحالة من الأول</button>`
-          : `<button type="button" class="btn btn-primary btn-block study-cta study-start-btn" id="study-start">يلا نعالج</button>`}
+        <div class="study-chips"><span class="study-chip">${total} سؤال</span>${maxHearts ? `<span class="study-chip">هامش الخطأ ${maxHearts}</span>` : ""}</div>
+        <label class="study-calm"><input type="checkbox" id="study-calm" ${isCalm() ? "checked" : ""}/> <span>وضع هادئ (من غير شاشة مراقبة ولا حد للأخطاء)</span></label>
+        <button type="button" class="btn btn-secondary study-help-link" id="study-help-open">إزاي بتلعب؟</button>
+        ${draft ? `<button type="button" class="btn btn-primary btn-block study-cta study-start-btn" id="study-resume">كمّل النبطشية (سؤال ${draft.index + 1}/${draft.queue.length})</button><button type="button" class="btn btn-outline btn-block" id="study-start">ابدأ الحالة من الأول</button>`
+          : `<button type="button" class="btn btn-primary btn-block study-cta study-start-btn" id="study-start">استلم الحالة</button>`}
       </div></div>`;
+      const old = readWeak();
+      if (old.length) {
+        container.querySelector(".study-intro").insertAdjacentHTML("beforeend", `<button type="button" class="btn btn-secondary btn-block" id="study-drill">راجع أخطاء المرة اللي فاتت بس (${old.length})</button>`);
+        container.querySelector("#study-drill").onclick = () => begin({ ...freshState(), drill: old.length, queue: old.map((key) => ({ key, isRetry: false })) });
+      }
       container.querySelector("#study-calm").onchange = (e) => setCalm(e.target.checked);
       container.querySelector("#study-help-open").onclick = () => openHelp(maxHearts);
       container.querySelector("#study-start").onclick = () => { clearDraft(); begin(freshState()); };
@@ -577,12 +588,12 @@ export function createStudyRunner(app) {
     }
 
     function begin(state) {
-      S = state; started = true; startedAt = Date.now(); freshQ = true; fx = "";
+      S = { ...freshState(), ...state }; started = true; startedAt = Date.now(); freshQ = true; fx = "";
       save(); renderStep();
     }
 
     function renderInterstitial() {
-      container.innerHTML = `<div class="study-wrap study-wrap-end"><div class="card study-interstitial animate-in">${arenaHtml()}<span class="badge badge-warning mb-2">⚔️ جولة الأخطاء</span><h1 class="page-title mb-2" style="justify-content:center;">المرض لسه عايش!</h1><p class="page-subtitle">${S.retry.length} أسئلة فلتوا منك. خلّص عليهم عشان المريض يخف.</p><div class="flex-row flex-wrap mt-4" style="justify-content:center;gap:12px;"><button type="button" class="btn btn-primary" id="start-retry-round">🔥 يلا نخلّص عليه</button><button type="button" class="btn btn-secondary" id="skip-retry-round">إنهاء وعرض النتيجة</button></div></div></div>`;
+      container.innerHTML = `<div class="study-wrap study-wrap-end"><div class="card study-interstitial animate-in">${arenaHtml()}<span class="badge badge-warning mb-2">مراجعة الأخطاء</span><h1 class="page-title mb-2" style="justify-content:center;">لسه فيه قرارات محتاجة تتصلّح</h1><p class="page-subtitle">عدد الأسئلة: ${S.retry.length}</p><div class="flex-row flex-wrap mt-4" style="justify-content:center;gap:12px;"><button type="button" class="btn btn-primary" id="start-retry-round">ابدأ المراجعة</button><button type="button" class="btn btn-secondary" id="skip-retry-round">إنهاء وعرض النتيجة</button></div></div></div>`;
       container.querySelector("#start-retry-round").onclick = startRetryWave;
       container.querySelector("#skip-retry-round").onclick = () => finish();
     }
@@ -599,20 +610,20 @@ export function createStudyRunner(app) {
       container.innerHTML = `<div class="study-wrap ${isRage() ? "is-rage" : ""}">
         <div class="study-topbar"><button type="button" class="btn btn-secondary btn-icon" id="st-exit" aria-label="خروج">${ico("x", "ico-sm")}</button>
           <div class="study-progress-shell"><div class="progress-track study-progress-track"><div class="progress-fill ${retry ? "is-retry" : ""}" style="width:${Math.round((done / S.queue.length) * 100)}%"></div></div><span class="text-xs fw-bold text-muted">${retry ? "أخطاء " : ""}${S.index + 1}/${S.queue.length}</span></div>
-          ${S.combo >= 2 ? `<span class="study-combo-pill tier-${S.combo >= 10 ? "legend" : S.combo >= 5 ? "blaze" : S.combo >= 3 ? "hot" : "warm"}">🔥 ×${S.combo}</span>` : ""}
-          <span class="study-xp-chip" title="XP الجولة">⚡ ${runXp()}</span>
+          ${S.combo >= 2 ? `<span class="study-combo-pill tier-${S.combo >= 10 ? "legend" : S.combo >= 5 ? "blaze" : S.combo >= 3 ? "hot" : "warm"}">×${S.combo}</span>` : ""}
+          ${S.drill ? "" : `<span class="study-xp-chip" title="XP الجولة">XP ${runXp()}</span>`}
           <button type="button" class="btn btn-secondary btn-icon" id="st-help-btn" aria-label="شرح اللعبة">؟</button>
           <button type="button" class="btn btn-secondary btn-icon" id="st-sound-btn" aria-label="الصوت">${app.getSound() ? "🔊" : "🔇"}</button></div>
         ${arenaHtml()}
-        <div class="study-stage ${fresh && !isCalm() ? "stagger" : ""}">${retry ? `<div class="study-retry-banner">🔁 سؤال للمراجعة</div>` : ""}
+        <div class="study-stage ${fresh && !isCalm() ? "stagger" : ""}">${retry ? `<div class="study-retry-banner">سؤال للمراجعة</div>` : ""}
           ${item.passage ? `<details class="card study-passage-box" ${passageOpen ? "open" : ""}><summary class="study-passage-summary">${esc(item.passageTitle)}</summary>${pImg ? `<img src="${esc(pImg)}" alt="" style="max-width:100%;max-height:220px;border-radius:12px;margin:0.75rem 0;" />` : ""}<div class="passage-body mt-2" dir="${detectTextDirection(item.passage)}">${esc(item.passage)}</div></details>` : ""}
           <div class="card study-q-card ${fresh ? "animate-in" : ""}">
             <div class="flex-between mb-3"><div class="flex-row flex-wrap"><span class="study-q-num">${esc(item.label)}</span>${app.qTypeBadge(q.type)}</div>
               <div class="flex-row" style="gap:8px;">
-                ${answering && canXray(q) ? `<button type="button" class="study-lifeline" id="st-xray">🩻 أشعة <small>×${S.xray}</small></button>` : ""}
-                ${answering && canConsult(q) ? `<button type="button" class="study-lifeline" id="st-consult">🧑‍⚕️ زميل <small>×${S.consult}</small></button>` : ""}
+                ${answering && canXray(q) ? `<button type="button" class="study-lifeline" id="st-xray">استبعاد اختيارين <small>×${S.xray}</small></button>` : ""}
+                ${answering && canConsult(q) ? `<button type="button" class="study-lifeline" id="st-consult">استشارة <small>×${S.consult}</small></button>` : ""}
               </div></div>
-            ${hint ? `<div class="study-hint" dir="auto">🧑‍⚕️ ${esc(hint)}</div>` : ""}
+            ${hint ? `<div class="study-hint" dir="auto">${esc(hint)}</div>` : ""}
             <h2 class="study-q-title" dir="${detectTextDirection(q.q)}">${esc(q.q)}</h2>
             ${img ? `<img src="${esc(img)}" alt="" class="study-q-img" />` : ""}
             ${controlHtml(q)}
@@ -622,7 +633,7 @@ export function createStudyRunner(app) {
     }
 
     function bind() {
-      const enableCheck = (on) => { const btn = container.querySelector("#st-check-btn"); if (btn) btn.disabled = !on; };
+      const enableCheck = (on) => { container.querySelectorAll("#st-check-btn, #st-sure-btn").forEach((b) => { b.disabled = !on; }); };
       const on = (sel, fn) => container.querySelector(sel)?.addEventListener("click", fn);
       const details = container.querySelector(".study-passage-box");
       details?.addEventListener("toggle", () => { passageOpen = details.open; });
@@ -630,9 +641,10 @@ export function createStudyRunner(app) {
       on("#st-help-btn", () => openHelp(maxHearts));
       on("#st-sound-btn", () => { app.setSound(!app.getSound()); renderStep(); });
       on("#st-xray", useXray);
+      on("#st-sure-btn", () => { S.sure = true; check(); });
       on("#st-consult", useConsult);
       on("#st-skip-btn", () => check({ skip: true }));
-      on("#st-check-btn", () => check());
+      on("#st-check-btn", () => { S.sure = false; check(); });
       on("#st-next-btn", next);
       container.querySelectorAll("[data-st-opt]").forEach((b) => (b.onclick = () => {
         if (S.phase !== "answering") return;
