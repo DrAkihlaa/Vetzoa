@@ -855,3 +855,62 @@ html[data-theme="light"] .study-rule b,
 html[data-theme="light"] .study-stat-tile.xp{color:#8f6400}
 html[data-theme="light"] .btn-primary,
 html[data-theme="light"] .btn-success{color:#06332a}
+/* ============================== دكتور ضد المرض ============================== */
+body.study-immersive .app-sidebar,body.study-immersive .app-topbar,body.study-immersive .mobile-dock,body.study-immersive .sidebar-backdrop{display:none!important}
+body.study-immersive .app-main-wrap{margin-inline-start:0}
+body.study-immersive .page-content{padding-top:var(--space-3);padding-bottom:var(--space-4)}
+body.study-immersive .page-content.animate-in{animation:none} /* الـ transform كان بيلخبط اللوح الثابت تحت */
+body.study-immersive .study-topbar{top:0}
+body.study-immersive .study-drawer{bottom:0}
+body.study-immersive .study-banner{top:64px}
+
+.battle{display:grid;grid-template-columns:1fr auto 1fr;align-items:center;gap:8px;margin-bottom:var(--space-4);padding:.7rem .9rem;border-radius:22px;border:2px solid var(--border-subtle);border-bottom-width:5px;background:linear-gradient(90deg,color-mix(in srgb,var(--teal) 12%,var(--bg-surface)),var(--bg-surface) 50%,color-mix(in srgb,var(--purple) 14%,var(--bg-surface)));transition:border-color 300ms ease}
+.battle-side{display:flex;flex-direction:column;align-items:center;gap:2px;min-width:0;text-align:center}
+.battle-side strong{font-family:var(--font-display);font-size:.9rem;line-height:1.3}
+.battle-side small{font-size:.72rem;color:var(--text-muted);font-weight:800}
+.battle-sprite{font-size:2.7rem;line-height:1.15;animation:mascotBob 2.8s ease-in-out infinite}
+.battle-side.foe .battle-sprite{animation-delay:-1.4s}
+.battle-vs{font-size:1.6rem}
+.battle-hp{width:100%;max-width:180px;height:12px;border-radius:9999px;background:var(--bg-subtle);overflow:hidden;margin-top:2px}
+.battle-hp div{height:100%;border-radius:9999px;background:linear-gradient(90deg,var(--purple),var(--red));transition:width 600ms var(--ease-soft)}
+.mood-tired .battle-sprite{filter:saturate(.6);transform:rotate(-6deg)}
+.mood-sick .battle-sprite{filter:grayscale(.8) brightness(.85);animation:stShake 1.6s ease-in-out infinite}
+.battle.fx-hit .foe .battle-sprite{animation:stShake 460ms ease-in-out}
+.battle.fx-crit .foe .battle-sprite{animation:battleCrit 700ms var(--ease)}
+.battle.fx-crit .battle-vs{animation:optPop 500ms var(--ease)}
+.battle.fx-attack .patient .battle-sprite{animation:stShake 500ms ease-in-out}
+.battle.fx-attack{border-color:var(--red)}
+@keyframes battleCrit{30%{transform:scale(1.5) rotate(-20deg);filter:brightness(2)}60%{transform:scale(.7) rotate(16deg)}}
+.battle.rage{border-color:var(--red);animation:rageGlow 1.1s ease-in-out infinite}
+.battle.rage .foe .battle-sprite{font-size:3.2rem;animation:stShake .9s ease-in-out infinite;filter:drop-shadow(0 0 10px var(--red))}
+@keyframes rageGlow{50%{box-shadow:0 0 0 6px var(--status-danger-soft)}}
+.battle.intro{width:100%;max-width:340px;margin:1.8rem 0 .2rem}
+.study-interstitial .battle{width:100%}
+.study-hint{margin-bottom:var(--space-3);padding:.6rem .85rem;border-radius:14px;background:var(--blue-soft);border:2px dashed var(--blue);font-weight:800;font-size:.9rem}
+.study-calm{display:flex;align-items:center;gap:8px;font-size:.86rem;font-weight:800;color:var(--text-secondary);cursor:pointer}
+.study-end-patient{font-size:5rem;line-height:1.2;text-align:center}
+.study-end-patient.cured{animation:mascotBob 1.2s ease-in-out infinite}
+@media (max-width:640px){
+  .study-xp-chip{display:inline-flex}
+  .study-gain-chip{display:inline-block}
+  .study-fb-head{flex-wrap:wrap;gap:8px}
+  .study-topbar{gap:5px}
+  .study-topbar .btn-icon{width:36px;height:36px}
+  .study-topbar .study-combo-pill,.study-topbar .study-xp-chip{padding:.15rem .5rem;font-size:.78rem}
+  .study-progress-shell{gap:5px}
+  .battle{padding:.45rem .6rem;margin-bottom:var(--space-3)}
+  .battle-sprite{font-size:2rem}
+  .battle.rage .foe .battle-sprite{font-size:2.3rem}
+  .battle .study-hearts .study-heart{font-size:.75rem}
+}
+@media (prefers-reduced-motion:reduce){.battle,.battle-sprite,.study-end-patient{animation:none!important}}
+.study-drawer.state-correct{background:color-mix(in srgb,var(--green) 14%,var(--bg-surface))}
+.study-drawer.state-wrong{background:color-mix(in srgb,var(--red) 14%,var(--bg-surface))}
+.study-drawer.state-partial{background:color-mix(in srgb,var(--orange) 14%,var(--bg-surface))}
+.study-fb-body>*{flex-shrink:0}
+@media (max-width:640px){
+  .study-fb-mascot{display:block}
+  .study-drawer.state-idle .study-drawer-inner{flex-direction:row}
+  .study-drawer.state-idle .study-cta{flex:1}
+  .study-fb-title{flex:1;min-width:0;font-size:1rem}
+}

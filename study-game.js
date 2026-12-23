@@ -1,0 +1,683 @@
+/**
+ * AKHILLA | وضع المذاكرة: "دكتور ضد المرض" (study-game.js)
+ * كل اختبار = حالة حيوان مريض. الإجابة الصح ضربة للمرض، والغلط هجوم على المريض.
+ */
+import {
+  normalizeQuestion, gradeSingleQuestion, evaluateExamAttempt, buildExamAttemptPayload,
+  canAiGradeEssay, buildEssayGradingPrompt, parseAiGradingResponse,
+  detectTextDirection, optionIndexToLetter
+} from "./exam-engine.js";
+
+const MAX_XRAY = 2;       // أشعة (50:50)
+const MAX_CONSULT = 2;    // استشارة زميل
+const MAX_TRIES = 3;      // أقصى مرات يرجع فيها نفس السؤال في جولة الأخطاء
+const DRAFT_PREFIX = "akhilla_study_draft_";
+const CALM_KEY = "akhilla_study_calm";
+
+const PATIENTS = [
+  { emoji: "🐶", name: "الكلب بندق" }, { emoji: "🐱", name: "القطة مشمش" },
+  { emoji: "🐮", name: "البقرة قشطة" }, { emoji: "🐴", name: "الحصان برق" },
+  { emoji: "🐑", name: "الخروف فلفل" }, { emoji: "🐰", name: "الأرنب لوز" }
+];
+// أمراض خيالية عمدًا: مفيش معلومة طبية ممكن تتفهم غلط
+const DISEASES = ["فيروس النسيان", "بكتيريا اللخبطة", "طفيل التأجيل", "فطر السرحان", "ميكروب التوتر"];
+
+const PRAISE_OK = ["ضربة في الجون يا دكتور 🎯", "تشخيص ممتاز 💪", "العلاج شغال ⚡", "كده المريض بيتحسن 🌟"];
+const PRAISE_COMBO = ["ضربة قاضية 🔥", "المرض مش ملاحق عليك 🚀", "دكتور بجد 👑"];
+const PRAISE_RETRY = ["المرة دي ثبتت في دماغك 🧠", "اتعلمت من الغلطة وعالجتها ✅"];
+const PRAISE_WRONG = ["المرض هجم! اقرا الشرح ورد عليه", "ولا يهمك، الغلطة دي هتثبت المعلومة 💡", "قريبة، هتقابلك تاني عشان تخلص عليها"];
+
+// اختيارات بتشاور على مكانها أو على اختيارات تانية: ممنوع تتخلط
+const ORDER_SENSITIVE = /(all|none|both)\s+(of\s+)?(the\s+)?(above|these|them|previous)|\b(all|none) of\b|\babove\b|\b[A-F]\s*(and|&|or|\+)\s*[A-F]\b|\bboth\s+[A-F]\b|(كل|جميع)\s+(ما|مما)|ما\s+سبق|مما\s+سبق|لا\s+شيء|لا\s+توجد|كلاهما|كليهما|(^|\s)[أابجد]\s*و\s*[أابجد]($|\s)/i;
+const LETTER_REFERENCE = /\b(option|choice|answer)\s*\(?[A-F]\b|(الاختيار|الإجابة|اختيار)\s*\(?([A-F]|[أبجد])(\)|\s|$|\.)/;
+
+const pickRand = (arr) => arr[Math.floor(Math.random() * arr.length)];
+const hashOf = (s) => [...String(s)].reduce((h, c) => ((h * 31) + c.charCodeAt(0)) >>> 0, 7);
+const clock = (sec) => `${Math.floor(sec / 60)}:${String(sec % 60).padStart(2, "0")}`;
+const comboBonusFor = (best) => (best >= 3 ? Math.min(30, best * 3) : 0);
+
+function shuffle(arr) {
+  const a = [...arr];
+  for (let i = a.length - 1; i > 0; i--) {
+    const j = Math.floor(Math.random() * (i + 1));
+    [a[i], a[j]] = [a[j], a[i]];
+  }
+  return a;
+}
+
+function flattenItems(questions, passageLabel) {
+  const items = [];
+  questions.forEach((q, blockIdx) => {
+    if (q.type === "passage") {
+      (q.subQuestions || []).forEach((sq, subIdx) => items.push({
+        key: `${blockIdx}:${subIdx}`, blockIdx, subIdx, question: sq, label: `${blockIdx + 1}.${subIdx + 1}`,
+        passage: q.passage || "", passageTitle: q.title || passageLabel, passageImageUrl: q.imageUrl || ""
+      }));
+    } else {
+      items.push({ key: String(blockIdx), blockIdx, subIdx: null, question: q, label: String(blockIdx + 1), passage: "", passageTitle: "", passageImageUrl: "" });
+    }
+  });
+  return items;
+}
+
+export function createStudyRunner(app) {
+  const { esc, t, ico, pick, safeUrl, mascot, toast, openModal, api } = app;
+
+  const isCalm = () => { try { return localStorage.getItem(CALM_KEY) === "on"; } catch { return false; } };
+  const setCalm = (on) => { try { localStorage.setItem(CALM_KEY, on ? "on" : "off"); } catch { /* ignore */ } };
+
+  function banner(emoji, text, tone = "hot") {
+    document.querySelectorAll(".study-banner").forEach((n) => n.remove());
+    if (isCalm()) return;
+    const el = document.createElement("div");
+    el.className = `study-banner tone-${tone}`;
+    el.innerHTML = `<span class="study-banner-emoji">${emoji}</span><strong>${esc(text)}</strong>`;
+    document.body.appendChild(el);
+    setTimeout(() => el.remove(), 1900);
+  }
+
+  function countUp(el, to, { prefix = "", suffix = "" } = {}) {
+    if (!el) return;
+    const start = performance.now();
+    const step = (now) => {
+      const p = Math.min(1, (now - start) / 900);
+      el.textContent = `${prefix}${Math.round(to * (1 - Math.pow(1 - p, 3)))}${suffix}`;
+      if (p < 1) requestAnimationFrame(step);
+    };
+    requestAnimationFrame(step);
+  }
+
+  function openHelp(maxHearts, onClose) {
+    const item = (icon, title, body) => `<div class="study-help-item"><div class="study-help-ico">${icon}</div><div><h4>${title}</h4><p>${body}</p></div></div>`;
+    openModal({
+      title: "إزاي بتلعب؟",
+      panelClass: "study-help-panel",
+      bodyHtml: `<div class="study-help">
+        <p class="study-help-lead">كل اختبار <b>حالة مريضة</b> وانت الدكتور. ده <b>تدريب مش امتحان</b>: بعد كل سؤال بتعرف الصح وتقرا الشرح.</p>
+        ${item("🦠", "دم المرض", "كل إجابة صح ضربة للمرض. لما دمه يخلص، المريض يخف. من <b>٣ صح ورا بعض</b> ضرباتك تبقى قاضية.")}
+        ${maxHearts === 0
+          ? item("🧘", "من غير قلوب", "الاختبار ده متضبط من غير قلوب، فالغلط مش بيخصم حاجة.")
+          : item("❤️", `صحة المريض (${maxHearts} قلوب)`, "الغلط أو التخطي بيخلي المرض يهاجم فتخسر قلب. كل <b>٥ صح ورا بعض</b> بترجّع قلب.")}
+        ${item("😡", "هياج المرض", "في آخر ٣ أسئلة المرض بيهيج. ركّز وخلّص عليه.")}
+        ${item("🩻", `أشعة (${MAX_XRAY} مرات)`, "في أسئلة الاختيار من متعدد: بتشيل اختيارين غلط.")}
+        ${item("🧑‍⚕️", `استشارة زميل (${MAX_CONSULT} مرات)`, "زميلك يستبعد اختيار غلط، أو يقولك أول حرف في المصطلح، أو نقطة من إجابة المقالي.")}
+        ${item("⚔️", "جولة الأخطاء", `اللي غلطت فيه أو استعنت فيه بيرجعلك في الآخر لحد ما تجيبه صح (بحد أقصى ${MAX_TRIES} مرات).`)}
+        ${item("⚡", "الـ XP", "العداد فوق هو <b>XP الجولة الحقيقي</b>: دقتك من أول محاولة + مكافأة الكومبو. رصيدك بيزيد <b>بس بالفرق</b> لو كسرت أحسن جولة ليك في نفس الاختبار.")}
+        ${item("🧘", "الوضع الهادي", "من غير معركة ولا قلوب ولا مؤثرات، لو عايز تذاكر بهدوء.")}
+        ${item("💾", "الحفظ", "جولتك بتتحفظ لوحدها على الجهاز ده، وتقدر تكمّلها بعدين.")}
+        <button type="button" class="btn btn-primary btn-block mt-3" id="study-help-ok">فهمت، يلا نعالج</button>
+      </div>`,
+      onMount: (close) => { document.getElementById("study-help-ok").onclick = () => { close(); onClose?.(); }; }
+    });
+  }
+
+  return async function renderStudyQuizRunner(container, examId, opts = {}) {
+    app.cleanup();
+    const uid = app.state.user.uid;
+    const snap = await api.getDoc(api.doc(api.db, "exams", examId)).catch(() => null);
+    const emptyView = (msg) => {
+      container.innerHTML = `<div class="empty-state"><p class="mb-4">${esc(msg)}</p><a href="#/exams" class="btn btn-primary">${esc(t("backToExams"))}</a></div>`;
+    };
+    if (!snap || !snap.exists()) return emptyView(t("noData"));
+    const exam = { id: snap.id, ...snap.data() };
+    const subSnap = exam.subjectId ? await api.getDoc(api.doc(api.db, "subjects", exam.subjectId)).catch(() => null) : null;
+    const subject = subSnap && subSnap.exists() ? subSnap.data() : null;
+    const subjectLabel = subject ? [subject.code, subject.nameAr, subject.nameEn].filter(Boolean).join(" — ") : "";
+    const questions = (Array.isArray(exam.questions) ? exam.questions : []).map((q) => normalizeQuestion(q));
+    const items = flattenItems(questions, t("passageLabel"));
+    if (!container.isConnected) return;
+    if (items.length === 0) return emptyView("لا توجد أسئلة مضافة في هذا الاختبار بعد.");
+
+    const byKey = new Map(items.map((it) => [it.key, it]));
+    const total = items.length;
+    const maxHearts = app.getStudyHearts(exam);
+    const patient = PATIENTS[hashOf(exam.id) % PATIENTS.length];
+    const disease = DISEASES[hashOf(exam.id + "d") % DISEASES.length];
+    const examTitle = pick(exam, "title");
+    const maxXp = exam.xpReward !== undefined && exam.xpReward !== null ? Math.max(0, Number(exam.xpReward)) : 80;
+    const signature = `${total}:${hashOf(JSON.stringify(questions))}`;
+    const draftKey = `${DRAFT_PREFIX}${uid}_${exam.id}`;
+
+    const freshState = () => ({
+      sig: signature,
+      queue: items.map((it) => ({ key: it.key, isRetry: false })),
+      index: 0, phase: "answering", answer: null, grade: null, inRetry: false,
+      retry: [],                 // مفاتيح هترجع في موجة الأخطاء الجاية
+      tries: {},                 // key -> عدد مرات الرجوع
+      weak: [],                  // كل سؤال احتاج مراجعة
+      damage: {},                // key -> 1 أو 0.5 من دم المرض
+      order: {},                 // ترتيب الاختيارات المعروض
+      eliminated: {},            // key -> اختيارات اتشالت
+      assisted: {},              // key -> استعان بمساعدة
+      hints: {},                 // key -> نص استشارة الزميل
+      firstAnswers: questions.map((q) => (q.type === "passage" ? new Array(q.subQuestions.length).fill(null) : null)),
+      selfRatings: {}, aiGrades: {},
+      hearts: maxHearts, unlimited: false, combo: 0, bestCombo: 0,
+      xray: MAX_XRAY, consult: MAX_CONSULT, raged: false, elapsed: 0
+    });
+
+    const readDraft = () => {
+      try {
+        const d = JSON.parse(localStorage.getItem(draftKey) || "null");
+        return d && d.sig === signature && d.queue?.length && d.queue.every((x) => byKey.has(x.key)) ? d : null;
+      } catch { return null; }
+    };
+    const clearDraft = () => { try { localStorage.removeItem(draftKey); } catch { /* ignore */ } };
+
+    let S = freshState();
+    let started = false, finished = false, alive = true, freshQ = true, passageOpen = true;
+    let fx = "", gained = 0, lostHeart = false, startedAt = 0, aiConfig = null;
+
+    const elapsedSec = () => S.elapsed + (startedAt ? Math.round((Date.now() - startedAt) / 1000) : 0);
+    const save = () => {
+      if (!started || finished) return;
+      try {
+        localStorage.setItem(draftKey, JSON.stringify({ ...S, elapsed: elapsedSec(), phase: S.phase === "checking" ? "answering" : S.phase }));
+      } catch { /* التخزين ممتلئ أو مقفول: اللعب يكمل عادي */ }
+    };
+
+    const onHide = () => save();
+    window.addEventListener("pagehide", onHide);
+    document.addEventListener("visibilitychange", onHide);
+    document.body.classList.add("study-immersive");
+    app.setCleanup(() => {
+      save();
+      alive = false;
+      window.removeEventListener("pagehide", onHide);
+      document.removeEventListener("visibilitychange", onHide);
+      document.body.classList.remove("study-immersive");
+      document.querySelectorAll(".study-banner").forEach((n) => n.remove());
+      const modal = document.getElementById("modal-root");
+      if (modal) modal.innerHTML = "";
+    });
+
+    /* ---------- قواعد اللعبة ---------- */
+    const entry = () => S.queue[S.index];
+    const curItem = () => byKey.get(entry().key);
+    const viewKey = () => `${entry().key}#${entry().isRetry ? S.tries[entry().key] || 1 : 0}`;
+    const liveEval = () => evaluateExamAttempt(questions, S.firstAnswers, S.selfRatings, S.aiGrades);
+    const runXp = (evalRes = liveEval()) => (maxXp > 0 ? Math.round((evalRes.percentage / 100) * maxXp) + comboBonusFor(S.bestCombo) : 0);
+    const curedRatio = () => Object.values(S.damage).reduce((a, b) => a + b, 0) / total;
+    const heartsActive = () => maxHearts > 0 && !isCalm() && !S.unlimited;
+    const isRage = () => !isCalm() && !S.inRetry && S.phase !== "interstitial" && total >= 6 && S.index >= S.queue.length - 3;
+
+    function orderFor(q) {
+      const key = viewKey();
+      const n = (q.options || []).length;
+      if (!S.order[key] || S.order[key].length !== n) {
+        const natural = [...Array(n).keys()];
+        const locked = q.options.some((o) => ORDER_SENSITIVE.test(String(o))) || LETTER_REFERENCE.test(`${q.explanation || ""} ${q.q || ""}`);
+        S.order[key] = locked ? natural : shuffle(natural);
+      }
+      return S.order[key];
+    }
+
+    const hasInput = (q) => {
+      if (q.type === "mcq") return S.answer !== null && S.answer !== undefined;
+      if (q.type === "tf") return S.answer === true || S.answer === false;
+      return String(S.answer ?? "").trim().length > 0;
+    };
+
+    function setFirstAnswer(item, value) {
+      if (item.subIdx !== null) S.firstAnswers[item.blockIdx][item.subIdx] = value;
+      else S.firstAnswers[item.blockIdx] = value;
+    }
+
+    function queueForReview(key) {
+      if (!S.weak.includes(key)) S.weak.push(key);
+      if ((S.tries[key] || 0) < MAX_TRIES && !S.retry.includes(key)) {
+        S.tries[key] = (S.tries[key] || 0) + 1;
+        S.retry.push(key);
+      }
+    }
+
+    function applyOutcome(grade, { skipped = false, xpBefore }) {
+      const { key, isRetry } = entry();
+      const assisted = Boolean(S.assisted[viewKey()]);
+      grade._assisted = assisted;
+      grade._skipped = skipped;
+      lostHeart = false;
+
+      if (grade.status === "correct") {
+        S.damage[key] = 1;
+        if (assisted) {
+          fx = "hit"; app.playSound("partial");
+          if (!isRetry) queueForReview(key);
+        } else {
+          S.combo++;
+          S.bestCombo = Math.max(S.bestCombo, S.combo);
+          fx = S.combo >= 3 ? "crit" : "hit";
+          app.playSound(S.combo >= 3 ? "combo" : "correct");
+          if (S.combo === 3) banner("🔥", "ضربة قاضية! كومبو ×3", "hot");
+          else if (S.combo === 5) banner("⚡", "كومبو ×5: المرض بيترنح", "blaze");
+          else if (S.combo === 10) banner("👑", "كومبو ×10: أسطورة", "legend");
+          if (heartsActive() && S.combo % 5 === 0 && S.hearts < maxHearts) { S.hearts++; toast("❤️ المريض استرد قلب بسبب الكومبو", "success"); }
+        }
+      } else if (grade.status === "partial") {
+        S.damage[key] = Math.max(S.damage[key] || 0, 0.5);
+        S.combo = 0; fx = "hit"; app.playSound("partial");
+        queueForReview(key);
+      } else {
+        S.combo = 0; fx = "attack"; app.playSound("wrong");
+        if (heartsActive() && S.hearts > 0) { S.hearts--; lostHeart = true; }
+        if (!isCalm()) navigator.vibrate?.([30, 40, 30]);
+        queueForReview(key);
+      }
+      S.grade = grade;
+      S.phase = "feedback";
+      gained = Math.max(0, runXp() - xpBefore);
+      if (gained > 0) app.xpPop(gained);
+      save();
+      renderStep();
+    }
+
+    async function check({ skip = false } = {}) {
+      if (S.phase !== "answering" || finished) return;
+      const item = curItem(), q = item.question, retry = entry().isRetry;
+      if (!skip && !hasInput(q)) { toast("اختار أو اكتب إجابتك الأول، أو اضغط تخطي", "warning"); return; }
+      const value = skip ? null : S.answer;
+      const xpBefore = runXp();
+      if (!retry) setFirstAnswer(item, value);
+      if (skip) return applyOutcome(gradeSingleQuestion(q, null), { skipped: true, xpBefore });
+
+      if (q.type === "essay" && canAiGradeEssay(q)) {
+        S.phase = "checking"; renderStep();
+        if (!aiConfig) aiConfig = await app.loadAiConfig();
+        if (aiConfig.enabled !== false) {
+          try {
+            const single = [{ key: item.key, question: q.q, modelAnswer: q.answer, keywords: q.keywords || [], studentAnswer: String(value || "").trim(), maxPoints: q.points || 1, passageContext: item.passage || "" }];
+            const prompt = buildEssayGradingPrompt(single, { strictness: aiConfig.strictness || "balanced", subjectName: subjectLabel, examTitle });
+            const { rawText, modelUsed } = await app.callAi(prompt, aiConfig, 20000);
+            const aiGrade = parseAiGradingResponse(rawText, single)[item.key];
+            if (!alive) return;
+            if (aiGrade) {
+              aiGrade.model = modelUsed;
+              if (!retry) S.aiGrades[item.key] = aiGrade;
+              return applyOutcome(gradeSingleQuestion(q, value, null, aiGrade), { xpBefore });
+            }
+          } catch {
+            if (alive) toast("تعذر تصحيح AI، قيّم إجابتك بنفسك", "warning");
+          }
+        }
+        if (!alive) return;
+        S.phase = "answering";
+      }
+      const grade = gradeSingleQuestion(q, value);
+      if (grade.status === "needs_self_review") { S.grade = grade; S.phase = "await_self"; save(); renderStep(); return; }
+      applyOutcome(grade, { xpBefore });
+    }
+
+    function rate(ratio) {
+      if (S.phase !== "await_self") return;
+      const item = curItem();
+      const xpBefore = runXp();
+      if (!entry().isRetry) S.selfRatings[item.key] = ratio;
+      applyOutcome(gradeSingleQuestion(item.question, S.answer, ratio), { xpBefore });
+    }
+
+    function removeOptions(q, count) {
+      const key = viewKey();
+      const gone = new Set(S.eliminated[key] || []);
+      const wrong = (q.options || []).map((_, i) => i).filter((i) => i !== Number(q.answer) && !gone.has(i));
+      const removed = shuffle(wrong).slice(0, count);
+      removed.forEach((i) => gone.add(i));
+      S.eliminated[key] = [...gone];
+      if (removed.includes(S.answer)) S.answer = null;
+      return removed;
+    }
+
+    const liveOptions = (q) => (q.options || []).length - (S.eliminated[viewKey()] || []).length;
+    const canXray = (q) => q.type === "mcq" && S.xray > 0 && liveOptions(q) >= 4;
+    const canConsult = (q) => {
+      if (S.consult <= 0 || S.hints[viewKey()]) return false;
+      if (q.type === "mcq") return liveOptions(q) >= 3;
+      if (q.type === "term") return Boolean(q.answer);
+      if (q.type === "essay") return (q.keywords || []).length > 0;
+      return false;
+    };
+
+    function useXray() {
+      const q = curItem().question;
+      if (S.phase !== "answering" || !canXray(q)) return;
+      removeOptions(q, 2);
+      S.assisted[viewKey()] = true; S.xray--;
+      app.playSound("partial"); save(); renderStep();
+    }
+
+    function useConsult() {
+      const q = curItem().question;
+      if (S.phase !== "answering" || !canConsult(q)) return;
+      let hint = "";
+      if (q.type === "mcq") {
+        const [i] = removeOptions(q, 1);
+        hint = `أنا متأكد إنها مش ${optionIndexToLetter(orderFor(q).indexOf(i), "en")}`;
+      } else if (q.type === "term") {
+        const letters = String(q.answer).trim();
+        hint = `بتبدأ بحرف "${letters[0]}" وعدد حروفها ${letters.replace(/\s+/g, "").length}`;
+      } else {
+        hint = `متنساش تتكلم عن: ${String(q.keywords[0]).split("|")[0]}`;
+      }
+      S.hints[viewKey()] = hint;
+      S.assisted[viewKey()] = true; S.consult--;
+      app.playSound("partial"); save(); renderStep();
+    }
+
+    function goTo(index) {
+      S.index = index; S.phase = "answering"; S.answer = null; S.grade = null;
+      fx = ""; freshQ = true; gained = 0; lostHeart = false;
+      if (isRage() && !S.raged) { S.raged = true; banner("😡", `${disease} هاج! آخر ٣ ضربات`, "hot"); app.playSound("wrong"); }
+      save(); renderStep(); window.scrollTo({ top: 0, behavior: "smooth" });
+    }
+
+    function startRetryWave() {
+      S.queue = S.retry.map((key) => ({ key, isRetry: true }));
+      S.retry = []; S.inRetry = true;
+      goTo(0);
+    }
+
+    function proceed() {
+      if (S.index < S.queue.length - 1) return goTo(S.index + 1);
+      if (S.retry.length === 0) return finish();
+      if (S.inRetry) return startRetryWave();
+      S.phase = "interstitial"; save(); renderStep();
+    }
+
+    function next() {
+      if (S.phase !== "feedback" || finished) return;
+      if (!heartsActive() || S.hearts > 0) return proceed();
+      openModal({
+        title: `💔 ${patient.name} تعب جدًا`,
+        panelClass: "levelup-panel",
+        bodyHtml: `<div class="levelup"><div class="mascot-bob">${mascot("sad", 118)}</div><h2>لسه نقدر ننقذه!</h2><p class="text-sm text-muted">تحب تكمّل إزاي؟</p><div class="stack mt-4"><button type="button" class="btn btn-primary btn-block" id="study-continue-free">∞ كمّل من غير قلوب</button><button type="button" class="btn btn-secondary btn-block" id="study-restart-fresh">🔁 ابدأ الحالة من جديد</button><button type="button" class="btn btn-outline btn-block" id="study-end-now">إنهاء وحفظ النتيجة</button></div></div>`,
+        onMount: (close) => {
+          document.getElementById("study-continue-free").onclick = () => { S.unlimited = true; close(); proceed(); };
+          document.getElementById("study-restart-fresh").onclick = () => { close(); restart(); };
+          document.getElementById("study-end-now").onclick = () => { close(); finish(); };
+        }
+      });
+    }
+
+    function restart() {
+      finished = true; clearDraft();
+      renderStudyQuizRunner(container, exam.id, { skipIntro: true });
+    }
+
+    function confirmExit() {
+      openModal({
+        title: "هتسيب المريض؟",
+        bodyHtml: `<p class="text-sm mb-4">جولتك محفوظة على الجهاز ده، وتقدر تكمّلها من نفس المكان.</p>
+          <div class="modal-footer"><button type="button" class="btn btn-outline" id="study-exit">حفظ وخروج</button><button type="button" class="btn btn-primary" id="study-stay">كمّل العلاج</button></div>`,
+        onMount: (close) => {
+          document.getElementById("study-stay").onclick = close;
+          document.getElementById("study-exit").onclick = () => { close(); save(); window.location.hash = "#/exams"; };
+        }
+      });
+    }
+
+    /* ---------- الإنهاء والـ XP ---------- */
+    async function finish() {
+      if (finished) return;
+      const seconds = Math.max(1, elapsedSec());
+      finished = true;
+      const evalRes = liveEval();
+      const run = runXp(evalRes);
+      container.innerHTML = `<div class="study-wrap"><div class="card study-interstitial"><div class="spinner" style="margin:0 auto 1rem;"></div><strong>جاري حفظ الجولة...</strong></div></div>`;
+
+      // الرصيد يزيد بالفرق عن أحسن جولة سابقة فقط. لو معرفناش الأحسن، منضيفش حاجة.
+      let previousBest = null, savedId = null, earned = 0, problem = "";
+      try {
+        const old = await api.getDocs(api.query(api.collection(api.db, "examAttempts"), api.where("uid", "==", uid)));
+        previousBest = old.docs.map((d) => d.data())
+          .filter((a) => a.examId === exam.id && a.mode === "study")
+          .reduce((best, a) => Math.max(best, maxXp > 0 ? Math.round((Number(a.percentage || 0) / 100) * maxXp) + comboBonusFor(Number(a.bestCombo || 0)) : 0), 0);
+        earned = Math.max(0, run - previousBest);
+        const ref = await api.addDoc(api.collection(api.db, "examAttempts"), {
+          uid, userName: app.state.profile?.fullName || "", mode: "study", bestCombo: S.bestCombo,
+          ...buildExamAttemptPayload({ exam, examTitle: `[مذاكرة] ${examTitle}`, questions, answers: S.firstAnswers, selfRatings: S.selfRatings, aiGrades: S.aiGrades, evalRes, earnedXp: earned }),
+          createdAt: api.serverTimestamp()
+        });
+        savedId = ref.id;
+        clearDraft();
+      } catch (err) {
+        earned = 0;
+        problem = app.mapError(err);
+      }
+      if (savedId) await app.awardXp(earned, `وضع المذاكرة: ${examTitle} (${evalRes.percentage}%)`);
+      if (!container.isConnected) return;
+      renderSummary({ evalRes, run, earned, previousBest, savedId, problem, seconds });
+    }
+
+    function renderSummary({ evalRes, run, earned, previousBest, savedId, problem, seconds }) {
+      const ratio = curedRatio();
+      const cured = ratio >= 0.999;
+      const pct = evalRes.percentage;
+      const stars = pct >= 75 ? 3 : pct >= 55 ? 2 : 1;
+      const headline = cured ? `${patient.name} خف تمامًا!` : ratio >= 0.6 ? `${patient.name} بيتحسن` : `${patient.name} محتاج جلسة تانية`;
+      const line = cured ? `قضيت على ${disease} 🎉` : `فاضل ${Math.round((1 - ratio) * 100)}% من ${disease}`;
+      const weakItems = S.weak.map((k) => byKey.get(k));
+      const xpNote = !savedId
+        ? `الجولة متحفظتش، فالـ XP لسه متضافش. ${esc(problem)}`
+        : earned > 0
+          ? previousBest ? `رقم قياسي جديد! أحسن جولة ليك كانت ${previousBest} XP، واتضاف الفرق.` : "أول علاج للحالة دي: الـ XP كله اتضاف."
+          : `أحسن جولة ليك ${previousBest} XP. اكسرها عشان رصيدك يزيد.`;
+      container.innerHTML = `<div class="study-wrap study-wrap-end"><div class="card study-summary animate-in">
+        <div class="study-end-patient ${cured ? "cured" : ""}">${patient.emoji}</div>
+        <div class="study-stars" aria-label="${stars} من 3 نجوم">${[1, 2, 3].map((n) => `<span class="study-star ${n <= stars ? "on" : ""}" style="--d:${n * 260}ms">★</span>`).join("")}</div>
+        <h1 class="study-rank-title">${esc(headline)}</h1>
+        <p class="study-rank-line">${esc(line)}</p>
+        <div class="study-ring" style="--pct:${pct}"><div class="study-ring-inner"><strong id="sum-acc">${pct}%</strong><span>دقة أول محاولة</span></div></div>
+        <p class="page-subtitle mb-2">${esc(examTitle)}</p>
+        <div class="study-summary-stats">
+          <div class="study-stat-tile combo"><span class="text-xs fw-bold">أعلى كومبو</span><strong>🔥 ×${S.bestCombo}</strong></div>
+          <div class="study-stat-tile time"><span class="text-xs fw-bold">الوقت</span><strong>${clock(seconds)}</strong></div>
+          <div class="study-stat-tile weak"><span class="text-xs fw-bold">محتاجة مراجعة</span><strong>${S.weak.length}</strong></div>
+          <div class="study-stat-tile xp"><span class="text-xs fw-bold">XP الجولة</span><strong id="sum-xp">${run}</strong><small>اتضاف +${earned}</small></div>
+        </div>
+        ${weakItems.length ? `<div class="study-weak-list"><h3>🎯 راجع دول قبل الامتحان</h3>${weakItems.slice(0, 6).map((it) => `<div class="study-weak-item" dir="auto"><span class="study-q-num">${esc(it.label)}</span><span>${esc(String(it.question.q || "").slice(0, 110))}</span></div>`).join("")}${weakItems.length > 6 ? `<p class="text-xs text-muted">+ ${weakItems.length - 6} تانيين</p>` : ""}</div>` : `<p class="study-weak-none">🎉 مفيش ولا سؤال محتاج مراجعة!</p>`}
+        <p class="study-xp-breakdown">${xpNote}</p>
+        <div class="flex-row flex-wrap mt-4" style="justify-content:center;gap:10px;">
+          ${savedId ? "" : `<button type="button" class="btn btn-primary" id="study-retry-save">حاول الحفظ تاني</button>`}
+          <button type="button" class="btn ${savedId ? "btn-primary" : "btn-secondary"}" id="study-replay-btn">🔁 العب تاني</button>
+          ${savedId ? `<a href="#/exams/review/${encodeURIComponent(savedId)}" class="btn btn-outline">${ico("eye", "ico-sm")} عرض الامتحان متصحح</a>` : ""}
+          <a href="#/exams" class="btn btn-secondary">← ${esc(t("backToExams"))}</a>
+        </div></div></div>`;
+      document.body.classList.remove("study-immersive");
+      app.playSound("win");
+      if (!isCalm()) {
+        app.confetti(cured ? 220 : stars * 45, 2900);
+        countUp(container.querySelector("#sum-acc"), pct, { suffix: "%" });
+        countUp(container.querySelector("#sum-xp"), run);
+      }
+      container.querySelector("#study-replay-btn").onclick = restart;
+      container.querySelector("#study-retry-save")?.addEventListener("click", () => { finished = false; finish(); });
+    }
+
+    /* ---------- العرض ---------- */
+    function arenaHtml() {
+      if (isCalm()) return "";
+      const hp = Math.max(0, Math.round((1 - curedRatio()) * 100));
+      const health = maxHearts > 0 && !S.unlimited ? S.hearts / maxHearts : 1;
+      const mood = hp === 0 ? "cured" : health > 0.6 ? "ok" : health > 0.2 ? "tired" : "sick";
+      const moodText = { cured: "خف! 🎉", ok: "متماسك", tired: "تعبان", sick: "حالته حرجة" }[mood];
+      const hearts = maxHearts === 0 ? "" : S.unlimited ? `<span class="study-hearts unlimited">∞ ❤️</span>`
+        : `<span class="study-hearts" aria-label="القلوب المتبقية ${S.hearts}">${Array.from({ length: maxHearts }, (_, i) => `<span class="study-heart ${i < S.hearts ? "full" : "lost"}">${i < S.hearts ? "❤️" : "🖤"}</span>`).join("")}</span>`;
+      return `<div class="battle ${isRage() ? "rage" : ""} ${fx ? `fx-${fx}` : ""}">
+        <div class="battle-side patient mood-${mood}"><div class="battle-sprite">${patient.emoji}</div><strong>${esc(patient.name)}</strong><small>${moodText}</small>${hearts}</div>
+        <div class="battle-vs">${fx === "crit" ? "💥" : fx === "hit" ? "💉" : fx === "attack" ? "⚡" : "🩺"}</div>
+        <div class="battle-side foe"><div class="battle-sprite">${hp === 0 ? "💫" : "🦠"}</div><strong>${esc(disease)}</strong>
+          <div class="battle-hp" role="progressbar" aria-label="دم المرض" aria-valuenow="${hp}" aria-valuemin="0" aria-valuemax="100"><div style="width:${hp}%"></div></div><small>${isRage() ? "😡 هايج" : `دم المرض ${hp}%`}</small></div>
+      </div>`;
+    }
+
+    function controlHtml(q) {
+      const locked = S.phase !== "answering";
+      const stateClass = (picked, right) => (S.phase === "feedback" ? (right ? "correct" : picked ? "wrong" : "") : picked ? "selected" : "");
+      if (q.type === "mcq") {
+        const gone = new Set(S.eliminated[viewKey()] || []);
+        return `<div class="stack st-options">${orderFor(q).map((oIdx, pos) => {
+          const opt = q.options[oIdx];
+          const cls = `${stateClass(S.answer === oIdx, oIdx === Number(q.answer))} ${gone.has(oIdx) ? "eliminated" : ""}`;
+          return `<button type="button" class="quiz-option ${cls}" style="--i:${pos}" data-st-opt="${oIdx}" ${locked || gone.has(oIdx) ? "disabled" : ""} dir="${detectTextDirection(opt)}"><span class="quiz-opt-letter">${esc(optionIndexToLetter(pos, "en"))}</span><span>${esc(opt)}</span></button>`;
+        }).join("")}</div>`;
+      }
+      if (q.type === "tf") {
+        const box = (val, label, icon) => `<button type="button" class="quiz-option tf-option ${stateClass(S.answer === val, Boolean(q.answer) === val)}" style="--i:${val ? 0 : 1}" data-st-tf="${val}" ${locked ? "disabled" : ""}><span class="quiz-opt-letter">${ico(icon, "ico-sm")}</span><span>${esc(label)}</span></button>`;
+        return `<div class="tf-grid">${box(true, t("trueLabel"), "check")}${box(false, t("falseLabel"), "x")}</div>`;
+      }
+      if (q.type === "term") return `<input type="text" id="st-text" class="exam-text-input" dir="auto" value="${esc(S.answer || "")}" ${locked ? "disabled" : ""} placeholder="${esc(t("writeTermPlaceholder"))}" autocomplete="off" />`;
+      return `<textarea id="st-text" class="exam-text-input exam-essay-input" dir="auto" ${locked ? "disabled" : ""} placeholder="${esc(t("writeEssayPlaceholder"))}">${esc(S.answer || "")}</textarea>`;
+    }
+
+    function correctAnswerHtml(q, grade) {
+      if (q.type === "mcq") {
+        const right = Number(q.answer), opt = q.options?.[right] ?? "—";
+        return `<div class="study-fb-answer" dir="${detectTextDirection(opt)}"><span class="study-fb-label">الإجابة الصحيحة:</span><strong>${esc(optionIndexToLetter(orderFor(q).indexOf(right), "en"))} — ${esc(opt)}</strong></div>`;
+      }
+      if (q.type === "tf") return `<div class="study-fb-answer"><span class="study-fb-label">الإجابة الصحيحة:</span><strong>${esc(q.answer ? t("trueLabel") : t("falseLabel"))}</strong></div>`;
+      if (q.type === "term") {
+        const alts = (q.acceptedAnswers || []).length ? `<div class="text-xs text-muted mt-1">${esc(t("acceptedAnswersLabel"))}: ${q.acceptedAnswers.map(esc).join(" • ")}</div>` : "";
+        return `<div class="study-fb-answer" dir="auto"><span class="study-fb-label">المصطلح الصحيح:</span><strong>${esc(q.answer || "—")}</strong>${grade?.feedbackNote ? `<div class="text-xs mt-1 text-gold fw-bold">• ${esc(grade.feedbackNote)}</div>` : ""}${alts}</div>`;
+      }
+      return `<div class="study-fb-answer" dir="auto"><span class="study-fb-label">${esc(t("modelAnswer"))}:</span><div style="white-space:pre-line;">${esc(q.answer || "لم تُضف إجابة نموذجية")}</div>${grade?.aiFeedback ? `<div class="study-ai-note mt-2"><span class="badge badge-info mb-1">${ico("sparkles", "ico-sm")} تعليق AI</span><div class="text-sm">${esc(grade.aiFeedback)}</div></div>` : ""}</div>`;
+    }
+
+    function drawerHtml(q) {
+      const explain = q.explanation ? `<div class="study-fb-exp"><strong>💡 الشرح:</strong> ${esc(q.explanation)}</div>` : "";
+      if (S.phase === "answering") return `<div class="study-drawer state-idle"><div class="study-drawer-inner"><button type="button" class="btn btn-secondary" id="st-skip-btn">تخطي</button><button type="button" class="btn btn-primary study-cta" id="st-check-btn" ${hasInput(q) ? "" : "disabled"}>${ico("check", "ico-sm")} تحقق من الإجابة</button></div></div>`;
+      if (S.phase === "checking") return `<div class="study-drawer state-checking"><div class="study-drawer-inner" style="justify-content:center;gap:14px;"><div class="spinner" style="width:28px;height:28px;"></div><strong>جاري تصحيح AI...</strong></div></div>`;
+      if (S.phase === "await_self") return `<div class="study-drawer state-partial"><div class="study-drawer-inner study-drawer-col"><div class="study-fb-body"><strong>قارن إجابتك بالإجابة النموذجية</strong>${correctAnswerHtml(q, S.grade)}${explain}</div><div class="self-grade-group"><button type="button" class="self-grade-btn active-full" data-st-rate="1">✓ صح كاملة</button><button type="button" class="self-grade-btn active-partial" data-st-rate="0.5">◐ صح جزئي</button><button type="button" class="self-grade-btn active-zero" data-st-rate="0">✕ غلط، هعيدها</button></div></div></div>`;
+      const st = S.grade?.status || "wrong";
+      const title = st === "correct"
+        ? S.grade._assisted ? "صح بمساعدة، هتقابلك تاني 👀" : entry().isRetry ? pickRand(PRAISE_RETRY) : S.combo >= 3 ? `${pickRand(PRAISE_COMBO)} (×${S.combo})` : pickRand(PRAISE_OK)
+        : st === "partial" ? "ضربة جزئية" : S.grade?._skipped ? "تم التخطي" : pickRand(PRAISE_WRONG);
+      const chips = `${gained > 0 ? `<span class="study-gain-chip">+${gained} XP</span>` : ""}${lostHeart ? `<span class="study-gain-chip loss">−1 ❤️</span>` : ""}`;
+      const last = S.index >= S.queue.length - 1;
+      const label = !last ? "السؤال التالي ←" : S.retry.length ? `جولة الأخطاء (${S.retry.length}) ←` : "عرض النتيجة ←";
+      return `<div class="study-drawer state-${st === "correct" ? "correct" : st === "partial" ? "partial" : "wrong"} animate-drawer"><div class="study-drawer-inner study-drawer-fb"><div class="study-fb-body"><div class="study-fb-head"><div class="study-fb-badge">${st === "correct" ? "✓" : st === "partial" ? "◐" : "✕"}</div><div class="study-fb-mascot">${mascot(st === "correct" ? "cheer" : st === "partial" ? "think" : "sad", 48)}</div><h3 class="study-fb-title">${esc(title)}</h3>${chips}</div>${correctAnswerHtml(q, S.grade)}${explain}</div><button type="button" class="btn ${st === "correct" ? "btn-success" : "btn-primary"} study-cta" id="st-next-btn">${esc(label)}</button></div></div>`;
+    }
+
+    function renderIntro(draft) {
+      container.innerHTML = `<div class="study-wrap study-wrap-end"><div class="card study-intro animate-in">
+        <a href="#/exams" class="btn btn-secondary btn-icon study-intro-close" aria-label="رجوع">${ico("x", "ico-sm")}</a>
+        <div class="battle intro"><div class="battle-side patient mood-tired"><div class="battle-sprite">${patient.emoji}</div></div><div class="battle-vs">🩺</div><div class="battle-side foe"><div class="battle-sprite">🦠</div></div></div>
+        <span class="badge badge-gold">دكتور ضد المرض</span>
+        <h1 class="study-intro-title">${esc(patient.name)} محتاجك!</h1>
+        <p class="study-intro-note">عنده <b>${esc(disease)}</b>. جاوب صح عشان تعالجه.</p>
+        <p class="page-subtitle">${esc(examTitle)}${subjectLabel ? ` • ${esc(subjectLabel)}` : ""}</p>
+        <div class="study-chips"><span class="study-chip">${total} سؤال</span>${maxHearts ? `<span class="study-chip">❤️ ${maxHearts}</span>` : ""}<span class="study-chip">🩻 × ${MAX_XRAY}</span><span class="study-chip">🧑‍⚕️ × ${MAX_CONSULT}</span></div>
+        <label class="study-calm"><input type="checkbox" id="study-calm" ${isCalm() ? "checked" : ""}/> <span>🧘 وضع هادي (من غير معركة ولا قلوب)</span></label>
+        <button type="button" class="btn btn-secondary study-help-link" id="study-help-open">❓ إزاي بتلعب؟</button>
+        ${draft ? `<button type="button" class="btn btn-primary btn-block study-cta study-start-btn" id="study-resume">كمّل العلاج (سؤال ${draft.index + 1}/${draft.queue.length})</button><button type="button" class="btn btn-outline btn-block" id="study-start">ابدأ الحالة من الأول</button>`
+          : `<button type="button" class="btn btn-primary btn-block study-cta study-start-btn" id="study-start">يلا نعالج</button>`}
+      </div></div>`;
+      container.querySelector("#study-calm").onchange = (e) => setCalm(e.target.checked);
+      container.querySelector("#study-help-open").onclick = () => openHelp(maxHearts);
+      container.querySelector("#study-start").onclick = () => { clearDraft(); begin(freshState()); };
+      container.querySelector("#study-resume")?.addEventListener("click", () => begin(draft));
+    }
+
+    function begin(state) {
+      S = state; started = true; startedAt = Date.now(); freshQ = true; fx = "";
+      save(); renderStep();
+    }
+
+    function renderInterstitial() {
+      container.innerHTML = `<div class="study-wrap study-wrap-end"><div class="card study-interstitial animate-in">${arenaHtml()}<span class="badge badge-warning mb-2">⚔️ جولة الأخطاء</span><h1 class="page-title mb-2" style="justify-content:center;">المرض لسه عايش!</h1><p class="page-subtitle">${S.retry.length} أسئلة فلتوا منك. خلّص عليهم عشان المريض يخف.</p><div class="flex-row flex-wrap mt-4" style="justify-content:center;gap:12px;"><button type="button" class="btn btn-primary" id="start-retry-round">🔥 يلا نخلّص عليه</button><button type="button" class="btn btn-secondary" id="skip-retry-round">إنهاء وعرض النتيجة</button></div></div></div>`;
+      container.querySelector("#start-retry-round").onclick = startRetryWave;
+      container.querySelector("#skip-retry-round").onclick = () => finish();
+    }
+
+    function renderStep() {
+      if (!alive || finished) return;
+      if (S.phase === "interstitial") return renderInterstitial();
+      const item = curItem(), q = item.question, retry = entry().isRetry;
+      const img = safeUrl(q.imageUrl), pImg = safeUrl(item.passageImageUrl);
+      const fresh = freshQ; freshQ = false;
+      const answering = S.phase === "answering";
+      const done = S.index + (S.phase === "feedback" ? 1 : 0);
+      const hint = S.hints[viewKey()];
+      container.innerHTML = `<div class="study-wrap ${isRage() ? "is-rage" : ""}">
+        <div class="study-topbar"><button type="button" class="btn btn-secondary btn-icon" id="st-exit" aria-label="خروج">${ico("x", "ico-sm")}</button>
+          <div class="study-progress-shell"><div class="progress-track study-progress-track"><div class="progress-fill ${retry ? "is-retry" : ""}" style="width:${Math.round((done / S.queue.length) * 100)}%"></div></div><span class="text-xs fw-bold text-muted">${retry ? "أخطاء " : ""}${S.index + 1}/${S.queue.length}</span></div>
+          ${S.combo >= 2 ? `<span class="study-combo-pill tier-${S.combo >= 10 ? "legend" : S.combo >= 5 ? "blaze" : S.combo >= 3 ? "hot" : "warm"}">🔥 ×${S.combo}</span>` : ""}
+          <span class="study-xp-chip" title="XP الجولة">⚡ ${runXp()}</span>
+          <button type="button" class="btn btn-secondary btn-icon" id="st-help-btn" aria-label="شرح اللعبة">؟</button>
+          <button type="button" class="btn btn-secondary btn-icon" id="st-sound-btn" aria-label="الصوت">${app.getSound() ? "🔊" : "🔇"}</button></div>
+        ${arenaHtml()}
+        <div class="study-stage ${fresh && !isCalm() ? "stagger" : ""}">${retry ? `<div class="study-retry-banner">🔁 سؤال للمراجعة</div>` : ""}
+          ${item.passage ? `<details class="card study-passage-box" ${passageOpen ? "open" : ""}><summary class="study-passage-summary">${esc(item.passageTitle)}</summary>${pImg ? `<img src="${esc(pImg)}" alt="" style="max-width:100%;max-height:220px;border-radius:12px;margin:0.75rem 0;" />` : ""}<div class="passage-body mt-2" dir="${detectTextDirection(item.passage)}">${esc(item.passage)}</div></details>` : ""}
+          <div class="card study-q-card ${fresh ? "animate-in" : ""}">
+            <div class="flex-between mb-3"><div class="flex-row flex-wrap"><span class="study-q-num">${esc(item.label)}</span>${app.qTypeBadge(q.type)}</div>
+              <div class="flex-row" style="gap:8px;">
+                ${answering && canXray(q) ? `<button type="button" class="study-lifeline" id="st-xray">🩻 أشعة <small>×${S.xray}</small></button>` : ""}
+                ${answering && canConsult(q) ? `<button type="button" class="study-lifeline" id="st-consult">🧑‍⚕️ زميل <small>×${S.consult}</small></button>` : ""}
+              </div></div>
+            ${hint ? `<div class="study-hint" dir="auto">🧑‍⚕️ ${esc(hint)}</div>` : ""}
+            <h2 class="study-q-title" dir="${detectTextDirection(q.q)}">${esc(q.q)}</h2>
+            ${img ? `<img src="${esc(img)}" alt="" class="study-q-img" />` : ""}
+            ${controlHtml(q)}
+          </div></div>${drawerHtml(q)}</div>`;
+      fx = "";
+      bind();
+    }
+
+    function bind() {
+      const enableCheck = (on) => { const btn = container.querySelector("#st-check-btn"); if (btn) btn.disabled = !on; };
+      const on = (sel, fn) => container.querySelector(sel)?.addEventListener("click", fn);
+      const details = container.querySelector(".study-passage-box");
+      details?.addEventListener("toggle", () => { passageOpen = details.open; });
+      on("#st-exit", confirmExit);
+      on("#st-help-btn", () => openHelp(maxHearts));
+      on("#st-sound-btn", () => { app.setSound(!app.getSound()); renderStep(); });
+      on("#st-xray", useXray);
+      on("#st-consult", useConsult);
+      on("#st-skip-btn", () => check({ skip: true }));
+      on("#st-check-btn", () => check());
+      on("#st-next-btn", next);
+      container.querySelectorAll("[data-st-opt]").forEach((b) => (b.onclick = () => {
+        if (S.phase !== "answering") return;
+        S.answer = Number(b.dataset.stOpt);
+        container.querySelectorAll("[data-st-opt]").forEach((x) => x.classList.toggle("selected", x === b));
+        enableCheck(true);
+      }));
+      container.querySelectorAll("[data-st-tf]").forEach((b) => (b.onclick = () => {
+        if (S.phase !== "answering") return;
+        S.answer = b.dataset.stTf === "true";
+        container.querySelectorAll("[data-st-tf]").forEach((x) => x.classList.toggle("selected", x === b));
+        enableCheck(true);
+      }));
+      const text = container.querySelector("#st-text");
+      if (text) {
+        text.addEventListener("input", () => { S.answer = text.value; enableCheck(text.value.trim()); });
+        if (S.phase === "answering") text.focus({ preventScroll: true });
+      }
+      container.querySelectorAll("[data-st-rate]").forEach((b) => (b.onclick = () => rate(Number(b.dataset.stRate))));
+    }
+
+    app.setKeyHandler((e) => {
+      if (!started || finished || S.phase === "interstitial" || document.getElementById("m-backdrop")) return;
+      const tag = document.activeElement?.tagName, key = e.key.toLowerCase();
+      if (e.key === "Enter") {
+        if (tag === "TEXTAREA" && !e.ctrlKey && !e.metaKey) return;
+        if (tag === "BUTTON" && !document.activeElement.matches(".quiz-option")) return; // الزرار المحدد هيتنفذ لوحده
+        if (S.phase === "answering" && hasInput(curItem().question)) { e.preventDefault(); check(); }
+        else if (S.phase === "feedback") { e.preventDefault(); next(); }
+        return;
+      }
+      if (S.phase !== "answering" || ["INPUT", "TEXTAREA", "SELECT"].includes(tag)) return;
+      const q = curItem().question;
+      if (q.type === "mcq") {
+        const pos = { 1: 0, a: 0, 2: 1, b: 1, 3: 2, c: 2, 4: 3, d: 3, 5: 4, e: 4, 6: 5, f: 5 }[key];
+        const oIdx = pos === undefined ? undefined : orderFor(q)[pos];
+        if (oIdx !== undefined && !(S.eliminated[viewKey()] || []).includes(oIdx)) { S.answer = oIdx; renderStep(); }
+      } else if (q.type === "tf") {
+        if (["1", "t", "a"].includes(key)) { S.answer = true; renderStep(); }
+        if (["2", "f", "b"].includes(key)) { S.answer = false; renderStep(); }
+      }
+    });
+
+    const draft = readDraft();
+    if (opts.skipIntro) begin(freshState());
+    else renderIntro(draft);
+  };
+}
