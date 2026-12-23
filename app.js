@@ -55,7 +55,6 @@ import {
   AI_PROMPT_GENERATE_TEMPLATE
 } from "./exam-engine.js";
 import { createStudyRunner } from "./study-game.js";
-import { renderCast } from "./characters.js";
 
 /* =========================================================
    1. Firebase Initialization
@@ -1348,7 +1347,6 @@ function renderAppShell(root, path, viewFn) {
           <a href="#/exams" class="nav-item ${path === "/exams" ? "active" : ""}">${ico("exam")} ${esc(t("examsFull"))}</a>
           <a href="#/leaderboard" class="nav-item ${path === "/leaderboard" ? "active" : ""}">${ico("trophy")} ${esc(t("leaderboard"))}</a>
           <a href="#/family" class="nav-item ${path === "/family" ? "active" : ""}">${ico("community")} ${esc(t("family"))}</a>
-          <a href="#/characters" class="nav-item ${path === "/characters" ? "active" : ""}">${ico("heart")} رِفاق الأخلّاء</a>
           <a href="#/practical" class="nav-item ${path === "/practical" ? "active" : ""}">${ico("microscope")} ${esc(t("practical"))} <span class="nav-badge">Soon</span></a>
           <a href="#/profile" class="nav-item ${path === "/profile" ? "active" : ""}">${ico("user")} ${esc(t("profile"))}</a>
         </nav>
@@ -6109,7 +6107,6 @@ function renderRoute() {
   else if (path === "/forgot-password") renderForgot(root);
   else if (["/pending-approval", "/account-rejected", "/account-suspended"].includes(path)) renderStatusGate(root);
   else if (path === "/dashboard") renderAppShell(root, path, renderStudentDash);
-  else if (path === "/characters") renderAppShell(root, path, renderCast);
   else if (path === "/courses") renderAppShell(root, path, (c) => renderCourses(c, "my"));
   else if (path.startsWith("/courses/")) {
     const subjectId = decodeURIComponent(path.slice("/courses/".length));
