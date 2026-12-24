@@ -2548,19 +2548,35 @@ function serializeAnsForAi(val) {
   return String(val).trim();
 }
 
+const AI_GRADABLE_TYPES = new Set(["essay", "table", "term", "location", "labeling"]);
+
+function formatModelAnswerForAi(q) {
+  if (q.type === "table") {
+    return (q.rows || []).map((r) => (q.columns || []).map((c, i) => `${c}: ${(r.cells || [])[i] || ""}`).join(" | ")).join("\n");
+  }
+  if (q.type === "labeling") {
+    return (q.labels || []).map((l, i) => `${l.num || i + 1}: ${l.answer}${(l.acceptedAnswers || []).length ? ` (${l.acceptedAnswers.join(" / ")})` : ""}`).join("\n");
+  }
+  if (q.type === "location") {
+    return (q.items || []).map((it) => `${it.structure}: ${it.answer}${(it.acceptedAnswers || []).length ? ` (${it.acceptedAnswers.join(" / ")})` : ""}`).join("\n");
+  }
+  if (q.type === "term") {
+    const alts = (q.acceptedAnswers || []).length ? ` | Synonyms: ${q.acceptedAnswers.join(" | ")}` : "";
+    return `${q.answer || ""}${alts}`;
+  }
+  return q.answer || "";
+}
+
 async function gradeExamEssaysWithAi(questions, answers, aiConfig, { subjectName = "", examTitle = "" } = {}) {
   const itemsToGrade = [];
   const pushCandidate = (q, ans, key, passageContext = "") => {
-    if (q.type !== "essay" && q.type !== "table") return;
+    if (!AI_GRADABLE_TYPES.has(q.type)) return;
     const ansText = serializeAnsForAi(ans);
     if (!ansText || !canAiGradeEssay(q)) return;
-    const modelText = q.type === "table"
-      ? (q.rows || []).map((r) => (q.columns || []).map((c, i) => `${c}: ${(r.cells || [])[i] || ""}`).join(" | ")).join("\n")
-      : q.answer;
     itemsToGrade.push({
       key,
       question: q.q,
-      modelAnswer: modelText,
+      modelAnswer: formatModelAnswerForAi(q),
       keywords: q.keywords || [],
       studentAnswer: ansText,
       maxPoints: q.points || 1,
@@ -2568,7 +2584,7 @@ async function gradeExamEssaysWithAi(questions, answers, aiConfig, { subjectName
     });
   };
   questions.forEach((q, qIdx) => {
-    if (q.type === "essay" || q.type === "table") {
+    if (AI_GRADABLE_TYPES.has(q.type)) {
       pushCandidate(q, answers[qIdx], String(qIdx), "");
     } else if (q.type === "passage") {
       const subArr = Array.isArray(answers[qIdx]) ? answers[qIdx] : [];
@@ -3004,6 +3020,15 @@ function renderReviewItemCard(res, labelNum, { legacyNoAnswers = false } = {}) {
       <h3 class="mb-3" style="white-space:pre-line;" dir="${detectTextDirection(q.q)}">${esc(q.q)}</h3>
       ${img ? `<img src="${esc(img)}" alt="Question visual" style="max-width:100%;max-height:280px;border-radius:12px;margin-bottom:1rem;border:1px solid var(--border-subtle);" />` : ""}
       ${body}
+      ${res.aiFeedback && q.type !== "essay" ? `
+        <div class="alert alert-success mb-3" style="background:rgba(12,227,182,0.1);border-color:var(--border-strong);">
+          <div>
+            <div class="flex-row flex-wrap mb-1">
+              <span class="badge badge-info">${ico("sparkles", "ico-sm")} تصحيح الذكاء الاصطناعي${res.aiModel ? ` (${esc(res.aiModel)})` : ""}</span>
+            </div>
+            <p class="text-sm" dir="auto">${esc(res.aiFeedback)}</p>
+          </div>
+        </div>` : ""}
       ${q.explanation ? `
         <div class="alert alert-success" style="margin-bottom:0;">
           <div><strong>التفسير:</strong> <span class="text-sm" dir="${detectTextDirection(q.explanation)}">${esc(q.explanation)}</span></div>
@@ -3776,10 +3801,10 @@ async function renderExamRunner(container, examId) {
 
     const aiConfig = await loadAiConfig();
     const hasAiEssayCandidate = aiConfig.enabled !== false && questions.some((q, qIdx) => {
-      if (q.type === "essay" || q.type === "table") return serializeAnsForAi(answers[qIdx]) && canAiGradeEssay(q);
+      if (AI_GRADABLE_TYPES.has(q.type)) return serializeAnsForAi(answers[qIdx]) && canAiGradeEssay(q);
       if (q.type === "passage") {
         const subArr = Array.isArray(answers[qIdx]) ? answers[qIdx] : [];
-        return q.subQuestions.some((sq, sIdx) => (sq.type === "essay" || sq.type === "table") && serializeAnsForAi(subArr[sIdx]) && canAiGradeEssay(sq));
+        return q.subQuestions.some((sq, sIdx) => AI_GRADABLE_TYPES.has(sq.type) && serializeAnsForAi(subArr[sIdx]) && canAiGradeEssay(sq));
       }
       return false;
     });
@@ -3788,7 +3813,7 @@ async function renderExamRunner(container, examId) {
       container.innerHTML = `
         <div class="card" style="text-align:center;padding:3rem 1.5rem;border-color:var(--border-strong);">
           <div class="spinner" style="margin:0 auto 1.25rem;width:42px;height:42px;"></div>
-          <h2 class="mb-2">${ico("sparkles")} جاري تصحيح الأسئلة المقالية بالذكاء الاصطناعي...</h2>
+          <h2 class="mb-2">${ico("sparkles")} جاري تصحيح الإجابات بالذكاء الاصطناعي...</h2>
           <p class="text-sm text-muted">يقوم النموذج الذكي (${esc(aiConfig.provider === "openrouter" ? aiConfig.openrouterModel : aiConfig.model || "Gemini 2.5 Flash")}) بتقييم إجاباتك ومقارنتها بالإجابة النموذجية، لحظات قليلة وتظهر النتيجة كاملة.</p>
         </div>`;
       window.scrollTo({ top: 0, behavior: "smooth" });

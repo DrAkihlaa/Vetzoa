@@ -515,11 +515,13 @@ export const DEFAULT_AI_CONFIG = {
 
 export function canAiGradeEssay(q) {
   if (!q || q.gradingMode === "self") return false;
-  if (q.type === "drawing") return false;
+  if (q.type === "drawing" || q.type === "mcq" || q.type === "tf" || q.type === "match") return false;
   const hasModel = String(q.answer || "").trim().length > 0;
   const hasKeywords = Array.isArray(q.keywords) && q.keywords.some((k) => String(k || "").trim());
   const hasTableRows = q.type === "table" && Array.isArray(q.rows) && q.rows.length > 0;
-  return hasModel || hasKeywords || hasTableRows;
+  const hasLabels = q.type === "labeling" && Array.isArray(q.labels) && q.labels.some((l) => String(l.answer || "").trim());
+  const hasLocations = q.type === "location" && Array.isArray(q.items) && q.items.some((it) => String(it.answer || "").trim());
+  return hasModel || hasKeywords || hasTableRows || hasLabels || hasLocations;
 }
 
 function serializeStudentAnswerForAi(val) {
@@ -557,7 +559,8 @@ export function buildEssayGradingPrompt(items, { strictness = "balanced", subjec
   return `You are an expert academic grader for Cairo University Faculty of Veterinary Medicine.
 ${subjectLine}
 ${examLine}
-Grade each student essay answer strictly in the context of this subject, comparing against the question, model answer, optional keywords, and optional passage context.
+Grade each student answer (which may be a scientific term, anatomical location "where we can find", diagram label, comparison table, structured essay, or open essay) strictly in the context of this subject, comparing against the question, model answer, optional keywords, and optional passage context.
+CRITICAL FOR MEDICAL & VETERINARY EXAMS: Accept valid scientific/anatomical/medical synonyms in English or Arabic (e.g., alternative Latin/Greek/English names, abbreviations, singular/plural, minor spelling mistakes) as correct when they refer to the same exact concept or structure.
 Note: Each question has its own variable "maxPoints" (e.g., 1, 2, 3, or more). Grade out of that exact maxPoints!
 Grading policy: ${strictGuide}
 
@@ -683,6 +686,25 @@ export function gradeSingleQuestion(rawQ, userAnswer, selfRating = null, aiGrade
     if (!rawUser) {
       return { status: "unanswered", earnedPoints: 0, maxPoints, matchedKeywords: [], missedKeywords: [], suggestedSelfRatio: null, feedbackNote: "" };
     }
+    if (aiGrade && typeof aiGrade === "object" && (Number.isFinite(Number(aiGrade.earnedPoints)) || Number.isFinite(Number(aiGrade.ratio)))) {
+      const earnedPoints = Number.isFinite(Number(aiGrade.earnedPoints))
+        ? Math.min(maxPoints, Math.max(0, Math.round(Number(aiGrade.earnedPoints) * 2) / 2))
+        : Math.min(maxPoints, Math.max(0, Math.round(maxPoints * Math.min(1, Math.max(0, Number(aiGrade.ratio))) * 2) / 2));
+      const ratio = maxPoints > 0 ? earnedPoints / maxPoints : 0;
+      const status = ratio >= 0.75 ? "correct" : earnedPoints > 0 ? "partial" : "wrong";
+      return {
+        status,
+        earnedPoints,
+        maxPoints,
+        matchedKeywords: Array.isArray(aiGrade.matchedPoints) ? aiGrade.matchedPoints : [],
+        missedKeywords: Array.isArray(aiGrade.missingPoints) ? aiGrade.missingPoints : [],
+        suggestedSelfRatio: ratio,
+        feedbackNote: aiGrade.model ? `تصحيح AI (${aiGrade.model})` : "تصحيح بالذكاء الاصطناعي",
+        aiFeedback: String(aiGrade.feedbackAr || "").trim(),
+        gradedByAi: true,
+        aiModel: String(aiGrade.model || "")
+      };
+    }
     const normUser = normalizeArabicAndText(rawUser, { caseSensitive: q.caseSensitive });
     const stripAl = (w) => (!q.caseSensitive && !w.includes(" ") && w.startsWith("ال") && w.length >= 5 ? w.slice(2) : w);
     const targets = [q.answer, ...(q.acceptedAnswers || [])]
@@ -744,6 +766,33 @@ export function gradeSingleQuestion(rawQ, userAnswer, selfRating = null, aiGrade
     if (!anyAnswered) {
       return { status: "unanswered", earnedPoints: 0, maxPoints, matchedKeywords: [], missedKeywords: [], suggestedSelfRatio: null, feedbackNote: "", itemResults: [] };
     }
+    if (aiGrade && typeof aiGrade === "object" && (Number.isFinite(Number(aiGrade.earnedPoints)) || Number.isFinite(Number(aiGrade.ratio)))) {
+      const earnedPoints = Number.isFinite(Number(aiGrade.earnedPoints))
+        ? Math.min(maxPoints, Math.max(0, Math.round(Number(aiGrade.earnedPoints) * 2) / 2))
+        : Math.min(maxPoints, Math.max(0, Math.round(maxPoints * Math.min(1, Math.max(0, Number(aiGrade.ratio))) * 2) / 2));
+      const ratio = maxPoints > 0 ? earnedPoints / maxPoints : 0;
+      const status = ratio >= 0.75 ? "correct" : earnedPoints > 0 ? "partial" : "wrong";
+      const itemResults = list.map((it, i) => {
+        const rawU = String(ansObj[i] ?? "").trim();
+        const targets = [it.answer, ...(it.acceptedAnswers || [])].map((x) => normalizeArabicAndText(x)).filter(Boolean);
+        const normU = normalizeArabicAndText(rawU);
+        const localOk = Boolean(rawU && targets.some((t) => normU === t || (t.length >= 6 && levenshtein(normU, t) <= (t.length >= 12 ? 2 : 1))));
+        return { idx: i, prompt: q.type === "labeling" ? (it.num || String(i + 1)) : it.structure, expected: it.answer, picked: rawU, ok: status === "correct" ? Boolean(rawU) : localOk };
+      });
+      return {
+        status,
+        earnedPoints,
+        maxPoints,
+        matchedKeywords: Array.isArray(aiGrade.matchedPoints) ? aiGrade.matchedPoints : [],
+        missedKeywords: Array.isArray(aiGrade.missingPoints) ? aiGrade.missingPoints : [],
+        suggestedSelfRatio: ratio,
+        feedbackNote: aiGrade.model ? `تصحيح AI (${aiGrade.model})` : "تصحيح بالذكاء الاصطناعي",
+        aiFeedback: String(aiGrade.feedbackAr || "").trim(),
+        gradedByAi: true,
+        aiModel: String(aiGrade.model || ""),
+        itemResults
+      };
+    }
     let hits = 0;
     const itemResults = list.map((it, i) => {
       const rawU = String(ansObj[i] ?? "").trim();
@@ -787,6 +836,25 @@ export function gradeSingleQuestion(rawQ, userAnswer, selfRating = null, aiGrade
     const anyAnswered = Object.values(ansObj).some((v) => String(v ?? "").trim().length > 0);
     if (!anyAnswered) {
       return { status: "unanswered", earnedPoints: 0, maxPoints, matchedKeywords: [], missedKeywords: [], suggestedSelfRatio: 0, feedbackNote: "" };
+    }
+    if (aiGrade && typeof aiGrade === "object" && (Number.isFinite(Number(aiGrade.earnedPoints)) || Number.isFinite(Number(aiGrade.ratio)))) {
+      const earnedPoints = Number.isFinite(Number(aiGrade.earnedPoints))
+        ? Math.min(maxPoints, Math.max(0, Math.round(Number(aiGrade.earnedPoints) * 2) / 2))
+        : Math.min(maxPoints, Math.max(0, Math.round(maxPoints * Math.min(1, Math.max(0, Number(aiGrade.ratio))) * 2) / 2));
+      const ratio = maxPoints > 0 ? earnedPoints / maxPoints : 0;
+      const status = ratio >= 0.75 ? "correct" : earnedPoints > 0 ? "partial" : "wrong";
+      return {
+        status,
+        earnedPoints,
+        maxPoints,
+        matchedKeywords: Array.isArray(aiGrade.matchedPoints) ? aiGrade.matchedPoints : [],
+        missedKeywords: Array.isArray(aiGrade.missingPoints) ? aiGrade.missingPoints : [],
+        suggestedSelfRatio: ratio,
+        feedbackNote: aiGrade.model ? `تصحيح AI (${aiGrade.model})` : "تصحيح بالذكاء الاصطناعي",
+        aiFeedback: String(aiGrade.feedbackAr || "").trim(),
+        gradedByAi: true,
+        aiModel: String(aiGrade.model || "")
+      };
     }
     if (selfRating !== null && selfRating !== undefined && Number.isFinite(Number(selfRating))) {
       const r = Math.min(1, Math.max(0, Number(selfRating)));

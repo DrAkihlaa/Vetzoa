@@ -398,12 +398,24 @@ export function createStudyRunner(app) {
       if (!retry) setFirstAnswer(item, value);
       if (skip) return applyOutcome(gradeSingleQuestion(q, null), { skipped: true, xpBefore });
 
-      if (q.type === "essay" && canAiGradeEssay(q)) {
+      if (["essay", "table", "term", "location", "labeling"].includes(q.type) && canAiGradeEssay(q)) {
         S.phase = "checking"; renderStep();
         if (!aiConfig) aiConfig = await app.loadAiConfig();
         if (aiConfig.enabled !== false) {
           try {
-            const single = [{ key: item.key, question: q.q, modelAnswer: q.answer, keywords: q.keywords || [], studentAnswer: String(value || "").trim(), maxPoints: q.points || 1, passageContext: item.passage || "" }];
+            const modelAnswer = q.type === "table"
+              ? (q.rows || []).map((r) => (q.columns || []).map((c, i) => `${c}: ${(r.cells || [])[i] || ""}`).join(" | ")).join("\n")
+              : q.type === "labeling"
+                ? (q.labels || []).map((l, i) => `${l.num || i + 1}: ${l.answer}`).join("\n")
+                : q.type === "location"
+                  ? (q.items || []).map((it) => `${it.structure}: ${it.answer}`).join("\n")
+                  : q.type === "term"
+                    ? `${q.answer || ""}${(q.acceptedAnswers || []).length ? ` | Synonyms: ${q.acceptedAnswers.join(" | ")}` : ""}`
+                    : (q.answer || "");
+            const studentAnswer = value && typeof value === "object" && !Array.isArray(value)
+              ? Object.entries(value).map(([k, v]) => `${k}: ${String(v ?? "").trim()}`).filter((l) => !l.endsWith(": ")).join("\n")
+              : String(value || "").trim();
+            const single = [{ key: item.key, question: q.q, modelAnswer, keywords: q.keywords || [], studentAnswer, maxPoints: q.points || 1, passageContext: item.passage || "" }];
             const prompt = buildEssayGradingPrompt(single, { strictness: aiConfig.strictness || "balanced", subjectName: subjectLabel, examTitle });
             const { rawText, modelUsed } = await app.callAi(prompt, aiConfig, 20000);
             const aiGrade = parseAiGradingResponse(rawText, single)[item.key];
