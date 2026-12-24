@@ -737,7 +737,7 @@ export function createStudyRunner(app) {
       }
       if (q.type === "essay" && (q.fields || []).length > 0) {
         const ansObj = S.answer && typeof S.answer === "object" ? S.answer : {};
-        return `<div class="q-structured-fields">${q.fields.map((fn) => `<div class="form-group" style="margin-bottom:8px;"><label class="form-label" dir="auto">${esc(fn)}</label><input type="text" class="exam-text-input" dir="auto" data-st-field="${esc(fn)}" value="${esc(ansObj[fn] || "")}" ${locked ? "disabled" : ""} placeholder="اكتب ${esc(fn)}..." /></div>`).join("")}</div>`;
+        return `<div class="q-structured-fields">${q.fields.map((fn) => `<div class="form-group" style="margin-bottom:8px;"><label class="form-label" dir="auto">${esc(fn)}</label><textarea class="exam-text-input" style="min-height:82px;resize:vertical;" rows="3" dir="auto" data-st-field="${esc(fn)}" ${locked ? "disabled" : ""} placeholder="اكتب ${esc(fn)}...">${esc(ansObj[fn] || "")}</textarea></div>`).join("")}</div>`;
       }
       if (q.type === "term") return `<input type="text" id="st-text" class="exam-text-input" dir="auto" value="${esc(S.answer || "")}" ${locked ? "disabled" : ""} placeholder="${esc(t("writeTermPlaceholder"))}" autocomplete="off" />`;
       return `<textarea id="st-text" class="exam-text-input exam-essay-input" dir="auto" ${locked ? "disabled" : ""} placeholder="${esc(t("writeEssayPlaceholder"))}">${esc(S.answer || "")}</textarea>`;
@@ -945,8 +945,11 @@ export function createStudyRunner(app) {
       if (!started || finished || S.phase === "interstitial" || document.getElementById("m-backdrop")) return;
       const tag = document.activeElement?.tagName, key = e.key.toLowerCase();
       if (e.key === "Enter") {
-        if (tag === "TEXTAREA" && !e.ctrlKey && !e.metaKey) return;
-        if (tag === "BUTTON" && !document.activeElement.matches(".quiz-option")) return; // الزرار المحدد هيتنفذ لوحده
+        const el = document.activeElement;
+        if (e.shiftKey) return; // Shift+Enter دايمًا للسطر الجديد وممنوع يسلّم
+        if (tag === "TEXTAREA" && !e.ctrlKey && !e.metaKey) return; // جوه الخانات المتعددة/المقالي: Enter ينزل سطر جديد، وCtrl+Enter يسلّم
+        if (tag === "INPUT" && el?.matches("[data-st-dict]") && !e.ctrlKey && !e.metaKey) return;
+        if (tag === "BUTTON" && !el.matches(".quiz-option")) return; // الزرار المحدد هيتنفذ لوحده
         if (S.phase === "answering" && hasInput(curItem().question)) { e.preventDefault(); check(); }
         else if (S.phase === "feedback") { e.preventDefault(); next(); }
         return;

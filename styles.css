@@ -1273,10 +1273,8 @@ html[data-theme="light"] .btn-primary{color:#052620!important}
 .app-topbar .btn-icon:active,
 .app-topbar [data-act="lang"]:active{transform:translateY(1px)!important;box-shadow:none!important}
 
-/* Hide sidebar close button on wide desktop screens */
-@media (min-width:961px){
-  .app-sidebar #close-drawer,.app-sidebar .sidebar-close,.app-sidebar .mobile-menu-btn{display:none!important}
-}
+/* Sidebar toggle button works cleanly on both desktop and mobile */
+.app-sidebar .sidebar-toggle-btn{display:inline-flex!important}
 
 /* Harmonized VETRION XP Pill (replaces harsh neon yellow) */
 .xp-pill-live{height:38px!important;padding:0 .9rem!important;gap:6px!important;border-radius:9999px!important;background:linear-gradient(135deg,rgba(12,227,182,.14),rgba(71,104,245,.18))!important;border:1.5px solid rgba(12,227,182,.42)!important;box-shadow:0 3px 0 rgba(8,158,126,.3),inset 0 1px 0 rgba(255,255,255,.08)!important;color:#f1f6ff!important;font-family:"Nunito","Cairo",sans-serif!important;font-size:.82rem!important;font-weight:800!important;transition:transform 150ms ease,border-color 150ms ease!important}
@@ -1314,9 +1312,14 @@ html[data-theme="light"] .float-buddy-btn{background:#ffffff!important}
 /* Keep every screen strictly inside viewport on phones */
 .app-main-wrap,.page-content,.study-wrap{max-width:100%;overflow-x:clip}
 
-/* Sidebar close button breakpoint matches mobile drawer (900px) */
+/* Collapsible desktop sidebar — full-screen workspace */
+.app-main-wrap{transition:margin-inline-start 260ms var(--ease-soft)}
 @media (min-width:901px){
-  .app-sidebar #close-drawer,.app-sidebar .sidebar-close,.app-sidebar .mobile-menu-btn{display:none!important}
+  .app-topbar .mobile-menu-btn,
+  .app-sidebar .sidebar-toggle-btn{display:inline-flex!important}
+  body.sidebar-collapsed .app-sidebar{transform:translateX(100%)!important;pointer-events:none}
+  html[dir="ltr"] body.sidebar-collapsed .app-sidebar{transform:translateX(-100%)!important}
+  body.sidebar-collapsed .app-main-wrap{margin-inline-start:0!important}
 }
 
 /* VETRION Study Game identity (Dark + Light cohesive) */

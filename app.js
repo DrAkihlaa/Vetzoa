@@ -1510,7 +1510,7 @@ function renderAppShell(root, path, viewFn) {
             <div class="brand-logo-mark">${ico("logo")}</div>
             <div class="brand-titles"><span class="brand-name">VETRION</span><span class="brand-subtitle">${esc(t("shortName"))}</span></div>
           </a>
-          <button type="button" class="btn btn-secondary btn-icon mobile-menu-btn" id="close-menu-btn">×</button>
+          <button type="button" class="btn btn-secondary btn-icon sidebar-toggle-btn" id="close-menu-btn" title="إخفاء القائمة" aria-label="إخفاء القائمة">×</button>
         </div>
 
         <nav class="sidebar-nav">
@@ -1541,7 +1541,7 @@ function renderAppShell(root, path, viewFn) {
       <div class="app-main-wrap">
         <header class="app-topbar">
           <div class="topbar-left">
-            <button type="button" class="btn btn-secondary btn-icon mobile-menu-btn" id="menu-btn">${ico("menu")}</button>
+            <button type="button" class="btn btn-secondary btn-icon mobile-menu-btn sidebar-toggle-btn" id="menu-btn" title="إظهار / إخفاء القائمة" aria-label="إظهار / إخفاء القائمة">${ico("menu")}</button>
             <span class="text-xs fw-bold text-muted">${esc(t("faculty"))}</span>
           </div>
           <div class="topbar-right">
@@ -1568,14 +1568,24 @@ function renderAppShell(root, path, viewFn) {
   root.querySelector("[data-inbox-btn]")?.addEventListener("click", openInboxModal);
   updateInboxBadge();
   mountFloatBuddy();
+  const isDesktop = () => window.innerWidth > 900;
+  const savedCollapsed = (() => { try { return localStorage.getItem("akhilla_sidebar_collapsed") === "1"; } catch { return false; } })();
+  document.body.classList.toggle("sidebar-collapsed", isDesktop() && savedCollapsed);
+
   const toggleDrawer = (open) => {
+    if (isDesktop()) {
+      const next = open === undefined ? !document.body.classList.contains("sidebar-collapsed") : !open;
+      document.body.classList.toggle("sidebar-collapsed", next);
+      try { localStorage.setItem("akhilla_sidebar_collapsed", next ? "1" : "0"); } catch { /* ignore */ }
+      return;
+    }
     root.querySelector("#sidebar")?.classList.toggle("open", open);
     root.querySelector("#s-back")?.classList.toggle("open", open);
   };
-  root.querySelector("#menu-btn").onclick = () => toggleDrawer(true);
+  root.querySelector("#menu-btn").onclick = () => (isDesktop() ? toggleDrawer() : toggleDrawer(true));
   root.querySelector("#close-menu-btn").onclick = () => toggleDrawer(false);
   root.querySelector("#s-back").onclick = () => toggleDrawer(false);
-  root.querySelectorAll("#sidebar a").forEach((l) => l.addEventListener("click", () => toggleDrawer(false)));
+  root.querySelectorAll("#sidebar a").forEach((l) => l.addEventListener("click", () => { if (!isDesktop()) toggleDrawer(false); }));
   root.querySelector("#logout-btn").onclick = () => signOut(auth);
 
   viewFn(document.getElementById("page-content"));
