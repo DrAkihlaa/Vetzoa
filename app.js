@@ -4691,7 +4691,10 @@ async function renderAdminUsers(container) {
         return false;
       }
       if (!qLower) return true;
-      return (u.fullName || "").toLowerCase().includes(qLower) || (u.email || "").toLowerCase().includes(qLower);
+      return (u.fullName || "").toLowerCase().includes(qLower)
+        || (u.email || "").toLowerCase().includes(qLower)
+        || (u.phone || "").toLowerCase().includes(qLower)
+        || (u.studentId || "").toLowerCase().includes(qLower);
     });
 
     container.innerHTML = `
@@ -4722,7 +4725,7 @@ async function renderAdminUsers(container) {
             <button type="button" class="pill-tab ${statusFilter === "admins" ? "active" : ""}" data-uf="admins">الإدارة</button>
           </div>
           <div class="search-input-wrap">
-            <input type="search" id="users-search-inp" class="form-control" placeholder="ابحث بالاسم أو البريد الإلكتروني..." value="${esc(searchTerm)}" />
+            <input type="search" id="users-search-inp" class="form-control" placeholder="ابحث بالاسم، الإيميل، رقم الموبايل، أو الرقم الجامعي..." value="${esc(searchTerm)}" />
           </div>
         </div>
       </div>
@@ -4747,11 +4750,16 @@ async function renderAdminUsers(container) {
                   ${renderAvatar(u, 36, "0.84rem")}
                   <div>
                     <strong class="text-sm">${esc(u.fullName)}</strong>
-                    ${u.academicYearId ? `<div class="text-xs text-muted mono">${esc(u.academicYearId)}</div>` : ""}
+                    ${u.academicYearId ? `<div class="text-xs text-muted mono">${esc(u.academicYearId)}${u.studentId ? ` • ID: ${esc(u.studentId)}` : ""}${u.phone ? ` • ${esc(u.phone)}` : ""}</div>` : ""}
                   </div>
                 </div>
               </td>
-              <td class="mono text-xs">${esc(u.email)}</td>
+              <td class="mono text-xs">
+                <div class="flex-row" style="gap:6px;">
+                  <span>${esc(u.email)}</span>
+                  ${u.email ? `<button type="button" class="btn btn-secondary btn-sm" style="padding:2px 8px;font-size:.7rem;" data-copy-email="${esc(u.email)}" title="نسخ الإيميل">نسخ</button>` : ""}
+                </div>
+              </td>
               <td>
                 <span class="xp-pill-live">${ico("zap", "ico-sm")} ${uXp} XP • Lv.${uLvl}</span>
               </td>
@@ -4759,6 +4767,7 @@ async function renderAdminUsers(container) {
               <td>${statusBadge(u.accountStatus)}</td>
               <td><div class="flex-row flex-wrap" style="gap:6px;">
                 ${canManageUsers ? `<button type="button" class="btn btn-outline btn-sm" data-xp-uid="${esc(u.id)}">${ico("zap", "ico-sm")} النقط</button>` : ""}
+                ${canManageUsers && u.email ? `<button type="button" class="btn btn-secondary btn-sm" data-reset-email="${esc(u.email)}" title="إرسال رابط إعادة تعيين كلمة المرور للطالب">🔑 رابط باسورد</button>` : ""}
                 ${canApproveUsers && u.id !== state.user.uid && u.accountStatus !== "approved" ? `<button type="button" class="btn btn-success btn-sm" data-st="approved" data-uid="${esc(u.id)}">${esc(u.accountStatus === "pending" ? t("approve") : "تفعيل")}</button>` : ""}
                 ${canApproveUsers && u.id !== state.user.uid && u.accountStatus === "pending" ? `<button type="button" class="btn btn-danger btn-sm" data-st="rejected" data-uid="${esc(u.id)}">${esc(t("reject"))}</button>` : ""}
                 ${canApproveUsers && u.id !== state.user.uid && u.accountStatus === "approved" && u.role !== "super_admin" ? `<button type="button" class="btn btn-danger btn-sm" data-st="suspended" data-uid="${esc(u.id)}">${esc(t("suspend"))}</button>` : ""}
@@ -4910,6 +4919,29 @@ async function renderAdminUsers(container) {
     });
 
     // Manage XP Points Modal
+    container.querySelectorAll("[data-copy-email]").forEach((btn) => (btn.onclick = async () => {
+      const email = btn.dataset.copyEmail;
+      try {
+        await navigator.clipboard.writeText(email);
+        toast(`تم نسخ الإيميل: ${email}`, "success");
+      } catch {
+        toast(`الإيميل: ${email}`, "info");
+      }
+    }));
+
+    container.querySelectorAll("[data-reset-email]").forEach((btn) => (btn.onclick = async () => {
+      const email = btn.dataset.resetEmail;
+      btn.disabled = true;
+      try {
+        await sendPasswordResetEmail(auth, email);
+        toast(`تم إرسال رابط إعادة تعيين كلمة المرور إلى: ${email}`, "success");
+      } catch (err) {
+        toast(`تعذر إرسال الرابط: ${mapError(err)}`, "warning");
+      } finally {
+        btn.disabled = false;
+      }
+    }));
+
     container.querySelectorAll("[data-xp-uid]").forEach((btn) => (btn.onclick = () => {
       const u = users.find((x) => x.id === btn.dataset.xpUid);
       if (!u) return;
