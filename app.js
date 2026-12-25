@@ -4634,31 +4634,267 @@ async function renderProfile(container) {
    15. Admin Views
    ========================================================= */
 async function renderAdminOverview(container) {
-  const [usersSnap, subjSnap, lecsSnap, examsSnap] = await Promise.all([
+  const [usersSnap, subjSnap, lecsSnap, examsSnap, attemptsSnap] = await Promise.all([
     getDocs(collection(db, "users")).catch(() => null),
     getDocs(collection(db, "subjects")).catch(() => null),
     getDocs(collection(db, "lectures")).catch(() => null),
-    getDocs(collection(db, "exams")).catch(() => null)
+    getDocs(collection(db, "exams")).catch(() => null),
+    getDocs(collection(db, "examAttempts")).catch(() => null)
   ]);
 
-  const users = usersSnap ? usersSnap.docs.map((d) => d.data()) : [];
-  container.innerHTML = `
-    <div class="page-header">
-      <h1 class="page-title">${esc(t("adminOverview"))}</h1>
-      <div class="flex-row flex-wrap">
-        <a href="#/admin/users" class="btn btn-primary btn-sm">${ico("users", "ico-sm")} ${esc(t("adminUsers"))}</a>
-        <a href="#/admin/academic" class="btn btn-secondary btn-sm">${ico("layers", "ico-sm")} ${esc(t("adminAcademic"))}</a>
-        <a href="#/admin/exams" class="btn btn-outline btn-sm">${ico("exam", "ico-sm")} ${esc(t("adminExams"))}</a>
-        <button type="button" class="btn btn-secondary btn-sm" id="overview-ai-btn">${ico("sparkles", "ico-sm")} إعدادات الذكاء الاصطناعي</button>
+  const users = usersSnap ? usersSnap.docs.map((d) => ({ id: d.id, ...d.data() })) : [];
+  const subjects = subjSnap ? subjSnap.docs.map((d) => ({ id: d.id, ...d.data() })) : [];
+  const subjectsById = new Map(subjects.map((s) => [s.id, s]));
+  const exams = examsSnap ? examsSnap.docs.map((d) => ({ id: d.id, ...d.data() })) : [];
+  const attempts = attemptsSnap ? attemptsSnap.docs.map((d) => ({ id: d.id, ...d.data() })) : [];
+
+  const now = Date.now();
+  const todayStr = dayKey();
+  const dayMs = 24 * 60 * 60 * 1000;
+
+  // Group attempts by exam and by user
+  const attemptsByExam = new Map();
+  const attemptsByUser = new Map();
+  const latestAttemptByUser = new Map();
+  const uniqueTakers = new Set();
+  let pctSumAll = 0;
+
+  attempts.forEach((a) => {
+    const pct = Number(a.percentage || 0);
+    pctSumAll += pct;
+    if (a.uid) uniqueTakers.add(a.uid);
+    if (a.examId) {
+      if (!attemptsByExam.has(a.examId)) attemptsByExam.set(a.examId, []);
+      attemptsByExam.get(a.examId).push(a);
+    }
+    if (a.uid) {
+      if (!attemptsByUser.has(a.uid)) attemptsByUser.set(a.uid, []);
+      attemptsByUser.get(a.uid).push(a);
+      const tMs = toMillis(a.createdAt);
+      if (tMs > (latestAttemptByUser.get(a.uid) || 0)) latestAttemptByUser.set(a.uid, tMs);
+    }
+  });
+
+  const avgPctAll = attempts.length > 0 ? Math.round(pctSumAll / attempts.length) : 0;
+
+  // Compute activity status per user
+  const enrichedUsers = users.map((u) => {
+    const s = u.stats || {};
+    const lastFromStats = toMillis(s.lastActivityAt);
+    const lastFromAttempt = latestAttemptByUser.get(u.id) || 0;
+    const lastMs = Math.max(lastFromStats, lastFromAttempt);
+    const streakDayToday = s.streakLastDay === todayStr;
+    const diffMs = lastMs > 0 ? (now - lastMs) : Infinity;
+    const isToday = streakDayToday || (lastMs > 0 && dayKey(new Date(lastMs)) === todayStr);
+    const isWeek = isToday || diffMs <= 7 * dayMs;
+    const uAttempts = attemptsByUser.get(u.id) || [];
+    const uAvg = uAttempts.length > 0
+      ? Math.round(uAttempts.reduce((sum, x) => sum + Number(x.percentage || 0), 0) / uAttempts.length)
+      : null;
+    const uExamsUnique = new Set(uAttempts.map((x) => x.examId).filter(Boolean)).size;
+    return {
+      ...u,
+      _lastMs: lastMs,
+      _isToday: isToday,
+      _isWeek: isWeek,
+      _streak: activeStreak(s),
+      _attemptsCount: uAttempts.length,
+      _examsUnique: uExamsUnique,
+      _avgPct: uAvg
+    };
+  }).sort((a, b) => (b._lastMs || 0) - (a._lastMs || 0));
+
+  const activeTodayCount = enrichedUsers.filter((u) => u._isToday).length;
+  const activeWeekCount = enrichedUsers.filter((u) => u._isWeek).length;
+  const approvedStudents = users.filter((u) => u.role === "student" && u.accountStatus === "approved").length;
+  const pendingCount = users.filter((u) => u.accountStatus === "pending").length;
+
+  // Build per-exam stats
+  const examRows = exams.map((ex) => {
+    const list = attemptsByExam.get(ex.id) || [];
+    const uniqueStudents = new Set(list.map((a) => a.uid).filter(Boolean)).size;
+    const studyCount = list.filter((a) => a.mode === "study").length;
+    const formalCount = list.length - studyCount;
+    const pcts = list.map((a) => Number(a.percentage || 0));
+    const avgPct = pcts.length > 0 ? Math.round(pcts.reduce((s, n) => s + n, 0) / pcts.length) : null;
+    const maxPct = pcts.length > 0 ? Math.max(...pcts) : null;
+    const minPct = pcts.length > 0 ? Math.min(...pcts) : null;
+    const passCount = pcts.filter((n) => n >= 60).length;
+    const passRate = pcts.length > 0 ? Math.round((passCount / pcts.length) * 100) : null;
+    const sub = subjectsById.get(ex.subjectId);
+    return {
+      id: ex.id,
+      title: pick(ex, "title") || ex.titleAr || ex.titleEn || "اختبار",
+      subject: sub ? (sub.code || pick(sub, "name")) : "—",
+      totalAttempts: list.length,
+      uniqueStudents,
+      formalCount,
+      studyCount,
+      avgPct,
+      maxPct,
+      minPct,
+      passRate
+    };
+  }).sort((a, b) => b.uniqueStudents - a.uniqueStudents || b.totalAttempts - a.totalAttempts);
+
+  let actFilter = "all";
+  let actSearch = "";
+
+  const renderPage = () => {
+    const qLower = actSearch.trim().toLowerCase();
+    const visibleUsers = enrichedUsers.filter((u) => {
+      if (actFilter === "today" && !u._isToday) return false;
+      if (actFilter === "week" && !u._isWeek) return false;
+      if (actFilter === "inactive" && u._isWeek) return false;
+      if (!qLower) return true;
+      return (u.fullName || "").toLowerCase().includes(qLower) || (u.email || "").toLowerCase().includes(qLower);
+    });
+
+    container.innerHTML = `
+      <div class="page-header">
+        <div>
+          <h1 class="page-title">${esc(t("adminOverview"))}</h1>
+          <p class="page-subtitle">تحليلات النشاط الحية، إحصائيات كل اختبار، وأداء الطلاب في مكان واحد</p>
+        </div>
+        <div class="flex-row flex-wrap">
+          <a href="#/admin/users" class="btn btn-primary btn-sm">${ico("users", "ico-sm")} ${esc(t("adminUsers"))}</a>
+          <a href="#/admin/academic" class="btn btn-secondary btn-sm">${ico("layers", "ico-sm")} ${esc(t("adminAcademic"))}</a>
+          <a href="#/admin/exams" class="btn btn-outline btn-sm">${ico("exam", "ico-sm")} ${esc(t("adminExams"))}</a>
+          <button type="button" class="btn btn-secondary btn-sm" id="overview-ai-btn">${ico("sparkles", "ico-sm")} إعدادات الـ AI</button>
+        </div>
       </div>
-    </div>
-    <section class="grid grid-cols-4">
-      <div class="card stat-card"><div><span class="text-xs text-muted fw-bold">${esc(t("totalUsers"))}</span><div class="stat-value">${usersSnap ? users.length : "—"}</div></div><div class="stat-icon">${ico("community", "ico-lg")}</div></div>
-      <div class="card stat-card"><div><span class="text-xs text-muted fw-bold">${esc(t("approvedStudents"))}</span><div class="stat-value text-success">${usersSnap ? users.filter((u) => u.role === "student" && u.accountStatus === "approved").length : "—"}</div></div><div class="stat-icon">${ico("award", "ico-lg")}</div></div>
-      <div class="card stat-card"><div><span class="text-xs text-muted fw-bold">${esc(t("pendingUsers"))}</span><div class="stat-value text-warning">${usersSnap ? users.filter((u) => u.accountStatus === "pending").length : "—"}</div></div><div class="stat-icon">${ico("clock", "ico-lg")}</div></div>
-      <div class="card stat-card"><div><span class="text-xs text-muted fw-bold">المواد / المحاضرات / الاختبارات</span><div class="stat-value text-primary-brand">${subjSnap ? subjSnap.size : 0} / ${lecsSnap ? lecsSnap.size : 0} / ${examsSnap ? examsSnap.size : 0}</div></div><div class="stat-icon">${ico("layers", "ico-lg")}</div></div>
-    </section>`;
-  container.querySelector("#overview-ai-btn")?.addEventListener("click", openAiSettingsModal);
+
+      <section class="grid grid-cols-4 mb-6">
+        <div class="card stat-card">
+          <div>
+            <span class="text-xs text-muted fw-bold">نشط اليوم / آخر 7 أيام</span>
+            <div class="stat-value text-success">${activeTodayCount} <small class="text-sm text-muted">/ ${activeWeekCount}</small></div>
+          </div>
+          <div class="stat-icon">${vetFlameSvg(26, false)}</div>
+        </div>
+        <div class="card stat-card">
+          <div>
+            <span class="text-xs text-muted fw-bold">الطلاب المعتمدين / بانتظار</span>
+            <div class="stat-value">${approvedStudents} <small class="text-sm text-warning">/ ${pendingCount}</small></div>
+          </div>
+          <div class="stat-icon">${ico("community", "ico-lg")}</div>
+        </div>
+        <div class="card stat-card">
+          <div>
+            <span class="text-xs text-muted fw-bold">محاولات الاختبارات (${uniqueTakers.size} طالب)</span>
+            <div class="stat-value text-indigo">${attempts.length}</div>
+          </div>
+          <div class="stat-icon" style="background:var(--accent-indigo-soft);color:var(--accent-indigo);">${ico("exam", "ico-lg")}</div>
+        </div>
+        <div class="card stat-card">
+          <div>
+            <span class="text-xs text-muted fw-bold">متوسط الدرجات العام</span>
+            <div class="stat-value text-gold">${attempts.length ? `${avgPctAll}%` : "—"}</div>
+          </div>
+          <div class="stat-icon" style="background:var(--accent-gold-soft);color:var(--accent-gold);">${ico("award", "ico-lg")}</div>
+        </div>
+      </section>
+
+      <section class="card mb-6" style="padding:0;">
+        <div class="card-header" style="padding:var(--space-5) var(--space-5) var(--space-3);margin:0;">
+          <h2 class="card-title">${ico("exam")} إحصائيات كل امتحان (${examRows.length})</h2>
+          <span class="text-xs text-muted">المواد: ${subjects.length} • المحاضرات: ${lecsSnap ? lecsSnap.size : 0}</span>
+        </div>
+        <div class="table-wrap"><table class="data-table">
+          <thead><tr>
+            <th>الاختبار</th>
+            <th>المادة</th>
+            <th>عدد الطلاب الممتحنين</th>
+            <th>إجمالي المحاولات</th>
+            <th>المتوسط</th>
+            <th>الأعلى / الأقل</th>
+            <th>نسبة النجاح</th>
+          </tr></thead>
+          <tbody>${examRows.length === 0
+            ? `<tr><td colspan="7" style="text-align:center;padding:2rem;" class="text-muted">لا توجد اختبارات بعد.</td></tr>`
+            : examRows.map((r) => `
+              <tr>
+                <td><strong class="text-sm">${esc(r.title)}</strong></td>
+                <td><span class="badge badge-info mono">${esc(r.subject)}</span></td>
+                <td><span class="badge badge-indigo">${r.uniqueStudents} طالب</span></td>
+                <td class="text-xs"><strong>${r.totalAttempts}</strong> <span class="text-muted">(رسمي ${r.formalCount} • لعبة ${r.studyCount})</span></td>
+                <td>${r.avgPct !== null ? `<span class="badge ${r.avgPct >= 60 ? "badge-success" : "badge-warning"}">${r.avgPct}%</span>` : `<span class="text-muted">—</span>`}</td>
+                <td class="mono text-xs">${r.maxPct !== null ? `${r.maxPct}% / ${r.minPct}%` : "—"}</td>
+                <td>${r.passRate !== null ? `<strong class="${r.passRate >= 60 ? "text-success" : "text-warning"}">${r.passRate}%</strong>` : `<span class="text-muted">—</span>`}</td>
+              </tr>`).join("")}
+          </tbody>
+        </table></div>
+      </section>
+
+      <section class="card" style="padding:0;">
+        <div class="card-header flex-wrap" style="padding:var(--space-5) var(--space-5) var(--space-3);margin:0;gap:12px;">
+          <h2 class="card-title">${ico("users")} نشاط الطلاب (${visibleUsers.length})</h2>
+          <div class="flex-row flex-wrap" style="gap:8px;">
+            <div class="pill-tabs">
+              <button type="button" class="pill-tab ${actFilter === "all" ? "active" : ""}" data-af="all">الكل (${enrichedUsers.length})</button>
+              <button type="button" class="pill-tab ${actFilter === "today" ? "active" : ""}" data-af="today">نشط اليوم (${activeTodayCount})</button>
+              <button type="button" class="pill-tab ${actFilter === "week" ? "active" : ""}" data-af="week">آخر 7 أيام (${activeWeekCount})</button>
+              <button type="button" class="pill-tab ${actFilter === "inactive" ? "active" : ""}" data-af="inactive">غير نشط (${enrichedUsers.length - activeWeekCount})</button>
+            </div>
+            <input type="search" id="ov-user-search" class="form-control" style="min-width:210px;" placeholder="ابحث بالاسم أو الإيميل..." value="${esc(actSearch)}" />
+          </div>
+        </div>
+        <div class="table-wrap"><table class="data-table">
+          <thead><tr>
+            <th>الطالب</th>
+            <th>الحالة</th>
+            <th>آخر نشاط</th>
+            <th>الستريك</th>
+            <th>الامتحانات المحلولة</th>
+            <th>المتوسط</th>
+            <th>النقط (XP)</th>
+          </tr></thead>
+          <tbody>${visibleUsers.length === 0
+            ? `<tr><td colspan="7" style="text-align:center;padding:2rem;" class="text-muted">لا يوجد مستخدمون في هذا التصنيف.</td></tr>`
+            : visibleUsers.slice(0, 120).map((u) => {
+              const badge = u._isToday
+                ? `<span class="badge badge-success">نشط اليوم</span>`
+                : u._isWeek
+                  ? `<span class="badge badge-info">آخر 7 أيام</span>`
+                  : `<span class="badge badge-neutral">غير نشط</span>`;
+              return `
+                <tr>
+                  <td>
+                    <div class="flex-row">
+                      ${renderAvatar(u, 32, "0.78rem")}
+                      <div>
+                        <strong class="text-sm">${esc(u.fullName || "—")}</strong>
+                        <div class="text-xs text-muted mono">${esc(u.email || "")}</div>
+                      </div>
+                    </div>
+                  </td>
+                  <td>${badge}</td>
+                  <td class="text-xs text-muted">${u._lastMs ? fmtDate(u._lastMs) : "لا يوجد نشاط"}</td>
+                  <td>${u._streak > 0 ? `<span class="badge badge-gold">${vetFlameSvg(13, false)} ${u._streak}</span>` : `<span class="text-muted text-xs">0</span>`}</td>
+                  <td class="text-xs"><strong>${u._examsUnique}</strong> امتحان <span class="text-muted">(${u._attemptsCount} محاولة)</span></td>
+                  <td>${u._avgPct !== null ? `<span class="badge ${u._avgPct >= 60 ? "badge-success" : "badge-warning"}">${u._avgPct}%</span>` : `<span class="text-muted">—</span>`}</td>
+                  <td class="mono text-xs fw-bold">${Number(u.stats?.xp || 0)} XP</td>
+                </tr>`;
+            }).join("")}
+          </tbody>
+        </table></div>
+      </section>`;
+
+    container.querySelector("#overview-ai-btn")?.addEventListener("click", openAiSettingsModal);
+    container.querySelectorAll("[data-af]").forEach((btn) => {
+      btn.onclick = () => { actFilter = btn.dataset.af; renderPage(); };
+    });
+    const srch = container.querySelector("#ov-user-search");
+    srch?.addEventListener("input", () => {
+      actSearch = srch.value;
+      const pos = srch.selectionStart;
+      renderPage();
+      const next = container.querySelector("#ov-user-search");
+      if (next) { next.focus(); if (pos !== null) next.setSelectionRange(pos, pos); }
+    });
+  };
+
+  renderPage();
 }
 
 async function renderAdminUsers(container) {

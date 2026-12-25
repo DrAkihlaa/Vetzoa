@@ -1,4 +1,4 @@
-const CACHE_NAME = "vetrion-pwa-v54";
+const CACHE_NAME = "vetrion-pwa-v55";
 const STATIC_ASSETS = [
   "./",
   "./index.html",
