@@ -112,7 +112,7 @@ function xrayIconSvg(size = 18) {
 }
 
 export function createStudyRunner(app) {
-  const { esc, t, ico, pick, safeUrl, mascot, toast, openModal, api, squad } = app;
+  const { esc, t, ico, pick, safeUrl, safeImgUrl, mascot, toast, openModal, api, squad } = app;
   const getLead = (id) => squad.getMascot(id);
   const activeChar = () => squad.getActiveMascotId();
 
@@ -765,7 +765,7 @@ export function createStudyRunner(app) {
         return `<div class="study-fb-answer"><span class="study-fb-label">الجدول النموذجي:</span><div class="q-table-scroll mt-1"><table class="q-data-table"><thead><tr>${cols.map((c) => `<th>${esc(c)}</th>`).join("")}</tr></thead><tbody>${(q.rows || []).map((r) => `<tr>${cols.map((_, ci) => `<td dir="auto">${esc((r.cells || [])[ci] || "")}</td>`).join("")}</tr>`).join("")}</tbody></table></div></div>`;
       }
       if (q.type === "drawing") {
-        const mImg = safeUrl(q.modelImageUrl);
+        const mImg = safeImgUrl(q.modelImageUrl);
         return `<div class="study-fb-answer"><span class="study-fb-label">الرسمة النموذجية:</span>${mImg ? `<img src="${esc(mImg)}" alt="Model" class="q-draw-preview mt-1" />` : ""}${q.answer ? `<div dir="auto" class="mt-1" style="white-space:pre-line;">${esc(q.answer)}</div>` : ""}</div>`;
       }
       return `<div class="study-fb-answer" dir="auto"><span class="study-fb-label">${esc(t("modelAnswer"))}:</span><div style="white-space:pre-line;">${esc(q.answer || "لم تُضف إجابة نموذجية")}</div>${grade?.aiFeedback ? `<div class="study-ai-note mt-2"><span class="badge badge-info mb-1">${ico("sparkles", "ico-sm")} تعليق AI</span><div class="text-sm">${esc(grade.aiFeedback)}</div></div>` : ""}</div>`;
@@ -854,7 +854,7 @@ export function createStudyRunner(app) {
       if (!alive || finished) return;
       if (S.phase === "interstitial") return renderInterstitial();
       const item = curItem(), q = item.question, retry = entry().isRetry;
-      const img = safeUrl(q.imageUrl), pImg = safeUrl(item.passageImageUrl);
+      const img = safeImgUrl(q.imageUrl), pImg = safeImgUrl(item.passageImageUrl);
       const fresh = freshQ; freshQ = false;
       const answering = S.phase === "answering";
       const done = S.index + (S.phase === "feedback" ? 1 : 0);

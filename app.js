@@ -734,6 +734,16 @@ const safeUrl = (raw) => {
   return /^https?:\/\//i.test(val) ? val : `https://${val}`;
 };
 
+const safeImgUrl = (raw) => {
+  const url = safeUrl(raw);
+  if (!url) return null;
+  if (/drive\.google\.com|docs\.google\.com/i.test(url)) {
+    const m = url.match(/\/file\/d\/([a-zA-Z0-9_-]{10,})/) || url.match(/[?&]id=([a-zA-Z0-9_-]{10,})/);
+    if (m) return `https://drive.google.com/thumbnail?id=${m[1]}&sz=w1600`;
+  }
+  return url;
+};
+
 function getEmbedUrl(rawUrl) {
   const url = safeUrl(rawUrl);
   if (!url) return null;
@@ -2856,7 +2866,7 @@ function renderReviewItemCard(res, labelNum, { legacyNoAnswers = false } = {}) {
   const st = legacyNoAnswers
     ? { cls: "badge-neutral", border: "var(--border-subtle)", label: `سؤال ${labelNum}` }
     : (statusMap[res.status] || statusMap.wrong);
-  const img = safeUrl(q.imageUrl);
+  const img = safeImgUrl(q.imageUrl);
   let body = "";
 
   if (q.type === "mcq") {
@@ -2985,7 +2995,7 @@ function renderReviewItemCard(res, labelNum, { legacyNoAnswers = false } = {}) {
       </div>`;
   } else if (q.type === "drawing") {
     const uUrl = res.userAnswer && typeof res.userAnswer === "object" ? res.userAnswer.dataUrl : (typeof res.userAnswer === "string" && res.userAnswer.startsWith("data:image") ? res.userAnswer : "");
-    const mImg = safeUrl(q.modelImageUrl);
+    const mImg = safeImgUrl(q.modelImageUrl);
     body = `
       <div class="grid ${legacyNoAnswers ? "grid-cols-1" : "grid-cols-2"} mb-3">
         ${!legacyNoAnswers ? `
@@ -3077,7 +3087,7 @@ function renderGradedExamView(container, {
     if (blk.type === "passage") {
       const visibleSubs = blk.subResults.filter((sr) => matchesFilter(sr.status));
       if (visibleSubs.length === 0) return "";
-      const pImg = safeUrl(blk.question.imageUrl);
+      const pImg = safeImgUrl(blk.question.imageUrl);
       return `
         <div class="card" style="border-color:var(--border-strong);">
           <div class="flex-between mb-3">
@@ -3620,7 +3630,7 @@ async function renderExamRunner(container, examId) {
   }
 
   function renderBlockHtml(q, qIdx, showNumberBadge = false) {
-    const img = safeUrl(q.imageUrl);
+    const img = safeImgUrl(q.imageUrl);
     if (q.type === "passage") {
       return `
         <div class="passage-workspace animate-in" id="exam-q-block-${qIdx}">
@@ -3644,7 +3654,7 @@ async function renderExamRunner(container, examId) {
           <div class="stack">
             ${q.subQuestions.map((sq, sIdx) => {
               const subAns = Array.isArray(answers[qIdx]) ? answers[qIdx][sIdx] : null;
-              const sImg = safeUrl(sq.imageUrl);
+              const sImg = safeImgUrl(sq.imageUrl);
               const isDone = isItemAnswered(sq, subAns);
               return `
                 <div class="passage-subcard ${isDone ? "is-answered" : ""}" data-subcard="${qIdx}:${sIdx}">
@@ -4349,7 +4359,7 @@ function getStudyHearts(exam) {
 }
 
 const renderStudyQuizRunner = createStudyRunner({
-  state, esc, t, ico, pick, safeUrl, mascot, toast, openModal, mapError, qTypeBadge,
+  state, esc, t, ico, pick, safeUrl, safeImgUrl, mascot, toast, openModal, mapError, qTypeBadge,
   squad: { MASCOTS, MASCOT_IDS, getMascot, getActiveMascotId, setActiveMascotId, renderMascot, squadRowHtml, squadPickerHtml, drawGameLine, resetGameDialogueDecks },
   awardXp, xpPop, getStudyHearts, loadAiConfig,
   callAi: callAiProvider,

@@ -53,6 +53,24 @@ export function sanitizeSafeUrl(raw) {
   return /^https?:\/\//i.test(val) ? val : `https://${val}`;
 }
 
+export function extractGoogleDriveId(url) {
+  const s = String(url || "");
+  if (!/drive\.google\.com|docs\.google\.com/i.test(s)) return null;
+  const m1 = s.match(/\/file\/d\/([a-zA-Z0-9_-]{10,})/);
+  if (m1) return m1[1];
+  const m2 = s.match(/[?&]id=([a-zA-Z0-9_-]{10,})/);
+  if (m2) return m2[1];
+  return null;
+}
+
+export function sanitizeSafeImageUrl(raw) {
+  const url = sanitizeSafeUrl(raw);
+  if (!url) return null;
+  const gdId = extractGoogleDriveId(url);
+  if (gdId) return `https://drive.google.com/thumbnail?id=${gdId}&sz=w1600`;
+  return url;
+}
+
 export function detectTextDirection(text) {
   const sample = String(text || "").replace(/https?:\/\/\S+/g, "");
   const arabicMatches = sample.match(/[\u0600-\u06FF]/g) || [];
@@ -190,7 +208,7 @@ export function normalizeQuestion(raw, { allowPassage = true } = {}) {
 
   if (!allowPassage && type === "passage") type = "essay";
 
-  const imageUrl = sanitizeSafeUrl(src.imageUrl || src.image);
+  const imageUrl = sanitizeSafeImageUrl(src.imageUrl || src.image);
   const explanation = String(src.explanation || src.note || "").trim();
   const pointsRaw = Number(src.points ?? src.marks ?? 1);
   const points = Number.isFinite(pointsRaw) && pointsRaw > 0 ? Math.round(pointsRaw * 2) / 2 : 1;
@@ -299,7 +317,7 @@ export function normalizeQuestion(raw, { allowPassage = true } = {}) {
   }
 
   if (type === "drawing") {
-    const modelImageUrl = sanitizeSafeUrl(src.modelImageUrl || src.answerImageUrl || src.modelImage);
+    const modelImageUrl = sanitizeSafeImageUrl(src.modelImageUrl || src.answerImageUrl || src.modelImage);
     return {
       type: "drawing",
       q: prompt,
