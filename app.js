@@ -17,6 +17,9 @@ import {
 } from "https://www.gstatic.com/firebasejs/13.5.0/firebase-auth.js";
 import {
   getFirestore,
+  initializeFirestore,
+  persistentLocalCache,
+  persistentMultipleTabManager,
   collection,
   doc,
   addDoc,
@@ -81,8 +84,273 @@ const FIREBASE_CONFIG = {
 
 const app = initializeApp(FIREBASE_CONFIG);
 const auth = getAuth(app);
-const db = getFirestore(app);
+let db;
+try {
+  db = initializeFirestore(app, {
+    localCache: persistentLocalCache({
+      tabManager: persistentMultipleTabManager()
+    })
+  });
+} catch {
+  db = getFirestore(app);
+}
 isAnalyticsSupported().then((ok) => ok && getAnalytics(app)).catch(() => null);
+
+/* =========================================================
+   1.5 Offline Sync Manager (Preload + Pending Essay AI Queue)
+   ========================================================= */
+const OFFLINE_PRELOAD_KEY = "vetrion_last_preload_at";
+const OFFLINE_PRELOAD_COOLDOWN_MS = 15 * 60 * 1000;
+const PENDING_ESSAY_QUEUE_KEY = "vetrion_pending_essay_attempts_v1";
+
+let offlineSyncState = {
+  online: typeof navigator !== "undefined" ? navigator.onLine !== false : true,
+  preloading: false,
+  syncingQueue: false,
+  lastPreloadAt: (() => {
+    try { return Number(localStorage.getItem(OFFLINE_PRELOAD_KEY) || 0); } catch { return 0; }
+  })()
+};
+let preloadStartedForSession = false;
+
+function readPendingEssayQueue() {
+  try {
+    const raw = localStorage.getItem(PENDING_ESSAY_QUEUE_KEY);
+    const arr = raw ? JSON.parse(raw) : [];
+    return Array.isArray(arr) ? arr : [];
+  } catch {
+    return [];
+  }
+}
+
+function savePendingEssayQueue(items) {
+  try {
+    localStorage.setItem(PENDING_ESSAY_QUEUE_KEY, JSON.stringify(items));
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function getMyPendingEssayAttempts() {
+  const uid = state.user?.uid;
+  if (!uid) return [];
+  return readPendingEssayQueue().filter((it) => it && it.uid === uid);
+}
+
+function enqueuePendingEssayAttempt(entry) {
+  const q = readPendingEssayQueue().filter((it) => it && it.localId !== entry.localId);
+  q.unshift(entry);
+  const ok = savePendingEssayQueue(q);
+  updateOfflinePills();
+  return ok;
+}
+
+function offlinePillInfo() {
+  const pendingCount = getMyPendingEssayAttempts().length;
+  if (!offlineSyncState.online) {
+    return {
+      cls: "is-offline",
+      label: pendingCount > 0 ? `أوفلاين • ${pendingCount} معلق` : "أوفلاين",
+      title: pendingCount > 0
+        ? `أنت غير متصل بالإنترنت — لديك ${pendingCount} محاولة مقالية معلقة للتصحيح والمزامنة عند عودة النت.`
+        : "أنت غير متصل بالإنترنت — يتم تشغيل التطبيق والمحتوى المحمّل مسبقاً."
+    };
+  }
+  if (offlineSyncState.syncingQueue || offlineSyncState.preloading) {
+    return {
+      cls: "is-syncing",
+      label: offlineSyncState.syncingQueue ? "جاري المزامنة..." : "جاري التحميل المسبق...",
+      title: "جاري مزامنة البيانات وحفظها للعمل بدون إنترنت."
+    };
+  }
+  if (pendingCount > 0) {
+    return {
+      cls: "is-syncing",
+      label: `مزامنة (${pendingCount})`,
+      title: `اضغط لمزامنة وتصحيح ${pendingCount} محاولة مقالية معلقة بالذكاء الاصطناعي.`
+    };
+  }
+  const mins = offlineSyncState.lastPreloadAt > 0
+    ? Math.max(0, Math.round((Date.now() - offlineSyncState.lastPreloadAt) / 60000))
+    : null;
+  return {
+    cls: "is-online",
+    label: "متصل • جاهز أوفلاين",
+    title: mins !== null
+      ? `المحتوى جاهز للعمل بدون إنترنت (آخر تحديث منذ ${mins} دقيقة) — اضغط للتحديث الآن.`
+      : "متصل — اضغط لتحميل المحتوى مسبقاً للعمل بدون إنترنت."
+  };
+}
+
+function renderOfflinePillHtml() {
+  const info = offlinePillInfo();
+  return `<button type="button" class="offline-pill ${info.cls}" data-offline-pill title="${esc(info.title)}" aria-label="${esc(info.title)}"><span class="offline-dot"></span><span class="offline-label">${esc(info.label)}</span></button>`;
+}
+
+function updateOfflinePills() {
+  const info = offlinePillInfo();
+  document.querySelectorAll("[data-offline-pill]").forEach((btn) => {
+    btn.classList.remove("is-online", "is-offline", "is-syncing");
+    btn.classList.add(info.cls);
+    btn.title = info.title;
+    btn.setAttribute("aria-label", info.title);
+    const lbl = btn.querySelector(".offline-label");
+    if (lbl) lbl.textContent = info.label;
+  });
+}
+
+async function preloadOfflineContent(force = false) {
+  if (!offlineSyncState.online || !state.user || !isApproved()) return false;
+  if (offlineSyncState.preloading) return false;
+  const now = Date.now();
+  if (!force && preloadStartedForSession && (now - offlineSyncState.lastPreloadAt) < OFFLINE_PRELOAD_COOLDOWN_MS) {
+    return false;
+  }
+  if (!force && (now - offlineSyncState.lastPreloadAt) < OFFLINE_PRELOAD_COOLDOWN_MS) {
+    preloadStartedForSession = true;
+    return false;
+  }
+
+  preloadStartedForSession = true;
+  offlineSyncState.preloading = true;
+  updateOfflinePills();
+  try {
+    await Promise.all([
+      getDocs(collection(db, "academicYears")).catch(() => null),
+      getDocs(collection(db, "semesters")).catch(() => null),
+      getDocs(collection(db, "subjects")).catch(() => null),
+      getDocs(collection(db, "lectures")).catch(() => null),
+      getDocs(collection(db, "announcements")).catch(() => null),
+      getDocs(collection(db, "exams")).catch(() => null),
+      getDocs(query(collection(db, "examAttempts"), where("uid", "==", state.user.uid))).catch(() => null),
+      getDoc(doc(db, "appSettings", "ai")).catch(() => null)
+    ]);
+    offlineSyncState.lastPreloadAt = Date.now();
+    try { localStorage.setItem(OFFLINE_PRELOAD_KEY, String(offlineSyncState.lastPreloadAt)); } catch { /* ignore */ }
+    return true;
+  } finally {
+    offlineSyncState.preloading = false;
+    updateOfflinePills();
+  }
+}
+
+async function syncPendingEssayAttempts(manual = false) {
+  if (!offlineSyncState.online || !state.user || !isApproved()) return 0;
+  if (offlineSyncState.syncingQueue) return 0;
+
+  const allItems = readPendingEssayQueue();
+  const mine = allItems.filter((it) => it && it.uid === state.user.uid);
+  if (mine.length === 0) return 0;
+
+  offlineSyncState.syncingQueue = true;
+  updateOfflinePills();
+
+  let syncedCount = 0;
+  const remainingIds = new Set(allItems.map((it) => it.localId));
+
+  try {
+    const aiConfig = await loadAiConfig();
+    for (const item of mine) {
+      if (!navigator.onLine) break;
+      try {
+        const questions = (Array.isArray(item.questionsSnapshot) ? item.questionsSnapshot : []).map((q) => normalizeQuestion(q));
+        const restoredAnswers = restoreAnswersFromMap(questions, item.answersMap);
+        const selfRatings = item.selfRatingsMap && typeof item.selfRatingsMap === "object" ? item.selfRatingsMap : {};
+        let aiGrades = {};
+        let aiFailed = false;
+
+        if (aiConfig.enabled !== false) {
+          try {
+            const aiRes = await gradeExamEssaysWithAi(questions, restoredAnswers, aiConfig, {
+              subjectName: item.subjectLabel || "",
+              examTitle: item.examTitle || ""
+            });
+            aiGrades = aiRes.grades || {};
+          } catch (err) {
+            aiFailed = true;
+            console.warn("Deferred AI grading failed during sync:", err);
+          }
+        } else {
+          aiFailed = true;
+        }
+
+        // Keep item queued if AI failed and user hasn't reviewed it yet — unless manual retry isn't fixing it
+        // We still upload with a clear flag if AI is disabled; if network/AI transient error, retry next time.
+        if (aiFailed && aiConfig.enabled !== false) {
+          continue;
+        }
+
+        const evalRes = evaluateExamAttempt(questions, restoredAnswers, selfRatings, aiGrades);
+        const maxXp = item.maxXp !== undefined && item.maxXp !== null ? Math.max(0, Number(item.maxXp)) : 80;
+        const earnedXp = maxXp > 0 ? Math.max(Math.min(10, maxXp), Math.round((evalRes.percentage / 100) * maxXp)) : 0;
+
+        const attemptPayload = {
+          uid: state.user.uid,
+          userName: item.userName || state.profile?.fullName || "",
+          ...buildExamAttemptPayload({
+            exam: {
+              id: item.examId || "",
+              subjectId: item.subjectId || "",
+              examType: item.examType || "quiz",
+              durationMinutes: item.durationMinutes || 0
+            },
+            examTitle: item.examTitle || "اختبار",
+            questions,
+            answers: restoredAnswers,
+            selfRatings,
+            aiGrades,
+            evalRes,
+            earnedXp
+          }),
+          syncedFromOffline: true,
+          aiPending: false,
+          createdAt: serverTimestamp()
+        };
+
+        const attemptRef = doc(collection(db, "examAttempts"));
+        await setDoc(attemptRef, attemptPayload);
+        await awardXp(earnedXp, `اختبار: ${item.examTitle || "اختبار"} (${evalRes.percentage}%)`);
+        remainingIds.delete(item.localId);
+        syncedCount += 1;
+      } catch (err) {
+        console.warn("Failed to sync queued offline essay attempt:", err);
+      }
+    }
+
+    const nextQueue = allItems.filter((it) => remainingIds.has(it.localId));
+    savePendingEssayQueue(nextQueue);
+
+    if (syncedCount > 0) {
+      toast(`تمت مزامنة وتصحيح ${syncedCount} محاولة مقالية معلقة بنجاح!`, "success");
+      const hash = window.location.hash;
+      if (hash === "#/exams" || hash === "#/exams/history") {
+        renderRoute();
+      }
+    } else if (manual && mine.length > 0) {
+      toast("تعذر تصحيح المحاولة المعلقة حالياً — سنعيد المحاولة تلقائياً لاحقاً.", "warning");
+    }
+  } finally {
+    offlineSyncState.syncingQueue = false;
+    updateOfflinePills();
+  }
+  return syncedCount;
+}
+
+if (typeof window !== "undefined") {
+  window.addEventListener("online", () => {
+    offlineSyncState.online = true;
+    updateOfflinePills();
+    toast("عاد الاتصال بالإنترنت — جاري مزامنة البيانات...", "info");
+    syncPendingEssayAttempts().catch(() => null);
+    preloadOfflineContent(false).catch(() => null);
+  });
+  window.addEventListener("offline", () => {
+    offlineSyncState.online = false;
+    updateOfflinePills();
+    toast("أنت الآن أوفلاين — يمكنك الاستمرار في المذاكرة، وأي مقالي هيتصحح أول ما النت يرجع.", "warning");
+  });
+}
 
 /* =========================================================
    2. Islamic Splash Screen & Mandatory PWA Install Gate
@@ -869,7 +1137,10 @@ async function awardXp(points, activityTitle = null) {
       ...(activityTitle ? { lastLectureTitle: activityTitle } : {})
     }
   };
-  await updateDoc(doc(db, "users", state.user.uid), updates).catch(() => null);
+  const writePromise = updateDoc(doc(db, "users", state.user.uid), updates).catch(() => null);
+  if (offlineSyncState.online) {
+    await writePromise;
+  }
 
   if (points > 0) xpPop(points);
   if (streakUp && streakUp.streak > 1) toast(`🔥 ستريك ${streakUp.streak} أيام متواصلة — كمّل!`, "success");
@@ -1558,6 +1829,7 @@ function renderAppShell(root, path, viewFn) {
             <span class="text-xs fw-bold text-muted">${esc(t("faculty"))}</span>
           </div>
           <div class="topbar-right">
+            ${renderOfflinePillHtml()}
             ${streakPillHtml(p.stats)}
             <a href="#/leaderboard" class="xp-pill-live" title="لائحة الشرف">${ico("zap", "ico-sm")} Lv.${lvl} • ${xp} XP</a>
             <button type="button" class="btn btn-secondary btn-icon inbox-btn" data-inbox-btn aria-label="رسائل التشجيع" title="رسائل التشجيع">${ico("bell")}<span class="inbox-badge hidden" data-inbox-badge></span></button>
@@ -1578,6 +1850,15 @@ function renderAppShell(root, path, viewFn) {
     </div>`;
 
   bindThemeLang(root);
+  root.querySelector("[data-offline-pill]")?.addEventListener("click", async () => {
+    if (!offlineSyncState.online) {
+      toast("أنت غير متصل بالإنترنت حالياً — المحتوى المحمّل مسبقاً جاهز للاستخدام.", "warning");
+      return;
+    }
+    const synced = await syncPendingEssayAttempts(true);
+    const loaded = await preloadOfflineContent(true);
+    if (loaded && synced === 0) toast("تم تحديث المحتوى وحفظه للعمل بدون إنترنت.", "success");
+  });
   root.querySelector("[data-inbox-btn]")?.addEventListener("click", openInboxModal);
   updateInboxBadge();
   mountFloatBuddy();
@@ -3315,6 +3596,7 @@ async function renderExamsList(container, selectedSubjectId = "all", activeTab =
     .filter((ex) => ex.isPublished === true || isAdmin())
     .sort((a, b) => toMillis(b.createdAt) - toMillis(a.createdAt));
 
+  const pendingOfflineAttempts = getMyPendingEssayAttempts();
   const attempts = attemptsSnap.docs
     .map((d) => ({ id: d.id, ...d.data() }))
     .sort((a, b) => toMillis(b.createdAt) - toMillis(a.createdAt));
@@ -3351,6 +3633,14 @@ async function renderExamsList(container, selectedSubjectId = "all", activeTab =
       </div>` : ""}
 
     ${activeTab === "history" ? `
+      ${pendingOfflineAttempts.length > 0 ? `
+        <div class="pending-sync-banner">
+          <div>
+            <strong>⏳ لديك ${pendingOfflineAttempts.length} محاولة مقالية معلقة</strong>
+            <div class="text-xs text-muted mt-1">تم حفظ إجاباتك محلياً وسيتم تصحيح الأسئلة المقالية بالذكاء الاصطناعي ورفع النتيجة تلقائياً عند عودة الإنترنت.</div>
+          </div>
+          ${offlineSyncState.online ? `<button type="button" class="btn btn-primary btn-sm" data-sync-pending-now>مزامنة وتصحيح الآن</button>` : `<span class="badge badge-warning">أوفلاين</span>`}
+        </div>` : ""}
       ${attempts.length > 0 ? `
         <section class="grid grid-cols-3 mb-6">
           <div class="card stat-card"><div><span class="text-xs text-muted fw-bold">الاختبارات المحلولة</span><div class="stat-value">${attempts.length}</div></div><div class="stat-icon">${ico("exam", "ico-lg")}</div></div>
@@ -3358,8 +3648,23 @@ async function renderExamsList(container, selectedSubjectId = "all", activeTab =
           <div class="card stat-card"><div><span class="text-xs text-muted fw-bold">أعلى نتيجة</span><div class="stat-value text-gold">${bestOverall}%</div></div><div class="stat-icon">${ico("award", "ico-lg")}</div></div>
         </section>` : ""}
 
-      ${filteredAttempts.length === 0 ? `<div class="empty-state">لا توجد اختبارات محلولة في السجل بعد — ابدأ أول اختبار ليُحفظ هنا بإجاباته وتصحيحه.</div>` : `
+      ${filteredAttempts.length === 0 && pendingOfflineAttempts.length === 0 ? `<div class="empty-state">لا توجد اختبارات محلولة في السجل بعد — ابدأ أول اختبار ليُحفظ هنا بإجاباته وتصحيحه.</div>` : `
         <div class="stack">
+          ${pendingOfflineAttempts.filter((a) => selectedSubjectId === "all" || a.subjectId === selectedSubjectId).map((a) => {
+            const sub = subjects.find((s) => s.id === a.subjectId);
+            return `
+              <div class="resource-item" style="border-color:rgba(255,159,28,.45);">
+                <div style="flex:1;min-width:220px;">
+                  <div class="flex-row flex-wrap mb-1">
+                    ${sub ? `<span class="badge badge-info mono">${esc(sub.code)}</span>` : ""}
+                    <span class="badge badge-warning">⏳ معلق للتصحيح بالـ AI</span>
+                    <span class="badge badge-neutral">محفوظ محلياً</span>
+                  </div>
+                  <strong class="text-sm">${esc(a.examTitle || "اختبار")}</strong>
+                  <div class="text-xs text-muted mt-1">${fmtDate(a.createdAtIso)} • سيتم الرفع والتصحيح تلقائياً عند الاتصال</div>
+                </div>
+              </div>`;
+          }).join("")}
           ${filteredAttempts.map((a) => {
             const sub = subjects.find((s) => s.id === a.subjectId);
             const typeMeta = EXAM_TYPES[a.examType] || null;
@@ -3457,6 +3762,13 @@ async function renderExamsList(container, selectedSubjectId = "all", activeTab =
   });
   container.querySelectorAll("[data-ex-sub]").forEach((btn) => {
     btn.onclick = () => renderExamsList(container, btn.dataset.exSub, activeTab);
+  });
+  container.querySelector("[data-sync-pending-now]")?.addEventListener("click", async (e) => {
+    const btn = e.currentTarget;
+    btn.disabled = true;
+    btn.textContent = "جاري المزامنة...";
+    await syncPendingEssayAttempts(true);
+    renderExamsList(container, selectedSubjectId, activeTab);
   });
   container.querySelectorAll("[data-discard-draft]").forEach((btn) => {
     btn.onclick = () => {
@@ -3773,12 +4085,17 @@ async function renderExamRunner(container, examId) {
 
     let savedOk = true;
     try {
-      const attemptRef = await addDoc(collection(db, "examAttempts"), attemptPayload);
+      const attemptRef = doc(collection(db, "examAttempts"));
+      const writePromise = setDoc(attemptRef, attemptPayload);
       clearExamDraft(draftUid, exam.id);
-      // نغيّر الرابط إلى صفحة مراجعة المحاولة (بدون إعادة رسم): أي تحديث للصفحة يعرض النموذج المتصحح،
-      // وزر "إعادة الاختبار" يشتغل لأن رابطه أصبح مختلفًا عن الرابط الحالي.
       if (container.isConnected) {
         window.history.replaceState(null, "", `#/exams/review/${encodeURIComponent(attemptRef.id)}`);
+      }
+      if (offlineSyncState.online) {
+        await writePromise;
+      } else {
+        // Offline: Firestore queues the write locally and syncs automatically when back online.
+        writePromise.catch((e) => console.warn("Offline queued exam write error:", e));
       }
     } catch (err) {
       savedOk = false;
@@ -3786,7 +4103,12 @@ async function renderExamRunner(container, examId) {
     }
 
     await awardXp(earnedXp, `اختبار: ${examTitle} (${finalEval.percentage}%)`);
-    toast(`تم تسليم الاختبار! حصلت على +${earnedXp} XP`, "success");
+    toast(
+      offlineSyncState.online
+        ? `تم تسليم الاختبار! حصلت على +${earnedXp} XP`
+        : `تم حفظ الاختبار محلياً (+${earnedXp} XP) وسيتزامن تلقائياً عند عودة الإنترنت!`,
+      offlineSyncState.online ? "success" : "warning"
+    );
 
     renderGradedExamView(container, {
       examTitle,
@@ -3890,6 +4212,62 @@ async function renderExamRunner(container, examId) {
     });
 
     if (hasAiEssayCandidate) {
+      if (!offlineSyncState.online) {
+        const examTitle = pick(exam, "title");
+        const maxXp = exam.xpReward !== undefined && exam.xpReward !== null ? Math.max(0, Number(exam.xpReward)) : 80;
+        const previewEval = evaluateExamAttempt(questions, answers, selfRatings, {});
+        const draftPayload = buildExamAttemptPayload({
+          exam,
+          examTitle,
+          questions,
+          answers,
+          selfRatings,
+          aiGrades: {},
+          evalRes: previewEval,
+          earnedXp: 0
+        });
+        enqueuePendingEssayAttempt({
+          localId: `offline_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`,
+          uid: state.user.uid,
+          userName: state.profile?.fullName || "",
+          examId: exam.id || "",
+          subjectId: exam.subjectId || "",
+          subjectLabel,
+          examType: exam.examType || "quiz",
+          durationMinutes: exam.durationMinutes || 0,
+          examTitle,
+          maxXp,
+          questionsSnapshot: draftPayload.questionsSnapshot,
+          answersMap: draftPayload.answersMap,
+          selfRatingsMap: selfRatings || {},
+          createdAtIso: new Date().toISOString()
+        });
+        clearExamDraft(draftUid, exam.id);
+        toast("أنت أوفلاين — تم حفظ إجاباتك وسيتم تصحيح المقالي بالذكاء الاصطناعي فور عودة الإنترنت.", "warning");
+
+        renderGradedExamView(container, {
+          examTitle,
+          examId: exam.id,
+          evalRes: previewEval,
+          earnedXp: 0,
+          savedOk: true,
+          celebrate: false,
+          backHref: "#/exams/history",
+          backLabel: t("examHistory")
+        }, "all");
+        const banner = document.createElement("div");
+        banner.className = "pending-sync-banner";
+        banner.innerHTML = `
+          <div>
+            <strong>⏳ الأسئلة المقالية معلقة للتصحيح بالذكاء الاصطناعي</strong>
+            <div class="text-xs text-muted mt-1">أنت غير متصل بالإنترنت حالياً — تم حفظ إجاباتك بالكامل على جهازك، وبمجرد عودة الاتصال سيتم تصحيح المقالي تلقائياً ورفع النتيجة والـ XP إلى حسابك.</div>
+          </div>
+          <span class="badge badge-warning">أوفلاين</span>`;
+        container.prepend(banner);
+        window.scrollTo({ top: 0, behavior: "smooth" });
+        return;
+      }
+
       container.innerHTML = `
         <div class="card" style="text-align:center;padding:3rem 1.5rem;border-color:var(--border-strong);">
           <div class="spinner" style="margin:0 auto 1.25rem;width:42px;height:42px;"></div>
@@ -7719,7 +8097,15 @@ onAuthStateChanged(auth, (user) => {
   let lastAccessKey = null;
   unsubProfile = onSnapshot(doc(db, "users", user.uid), (snap) => {
     state.profile = snap.exists() ? { id: snap.id, ...snap.data() } : null;
-    if (isApproved()) startInboxListener(); else stopInboxListener();
+    if (isApproved()) {
+      startInboxListener();
+      if (offlineSyncState.online) {
+        syncPendingEssayAttempts().catch(() => null);
+        preloadOfflineContent(false).catch(() => null);
+      }
+    } else {
+      stopInboxListener();
+    }
     if (state.profile?.preferences?.theme) applyTheme(state.profile.preferences.theme);
     if (state.profile?.preferences?.lang) applyLang(state.profile.preferences.lang);
     state.authReady = true;
