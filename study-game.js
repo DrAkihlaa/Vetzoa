@@ -4,6 +4,7 @@
  */
 import {
   normalizeQuestion, gradeSingleQuestion, evaluateExamAttempt, buildExamAttemptPayload,
+  computeChapterBreakdown,
   canAiGradeEssay, buildEssayGradingPrompt, parseAiGradingResponse,
   detectTextDirection, optionIndexToLetter
 } from "./exam-engine.js";
@@ -174,6 +175,9 @@ export function createStudyRunner(app) {
     };
     if (!snap || !snap.exists()) return emptyView(t("noData"));
     const exam = { id: snap.id, ...snap.data() };
+    if (exam.isPublished !== true && !(app.isAdmin && app.isAdmin())) {
+      return emptyView("هذا الاختبار غير منشور حاليًا للطلاب.");
+    }
     const subSnap = exam.subjectId ? await api.getDoc(api.doc(api.db, "subjects", exam.subjectId)).catch(() => null) : null;
     const subject = subSnap && subSnap.exists() ? subSnap.data() : null;
     const subjectLabel = subject ? [subject.code, subject.nameAr, subject.nameEn].filter(Boolean).join(" — ") : "";
@@ -618,6 +622,18 @@ export function createStudyRunner(app) {
       const headline = cured ? `${patient.name} خف تمامًا!` : ratio >= 0.6 ? `${patient.name} بيتحسن` : `${patient.name} محتاج جلسة تانية`;
       const line = cured ? `قضيت على ${disease} 🎉` : `فاضل ${Math.round((1 - ratio) * 100)}% من ${disease}`;
       const weakItems = S.weak.map((k) => byKey.get(k));
+      const chapterStats = computeChapterBreakdown(evalRes, questions);
+      const chapterBdHtml = chapterStats.length >= 1 ? `<div class="mock-breakdown-card mt-4" style="text-align:start;">
+        <div class="flex-between mb-2"><strong>📊 مستواك في كل شابتر</strong><span class="badge badge-info">${chapterStats.length} شابتر</span></div>
+        <div class="mock-bd-grid">${chapterStats.map((ch) => {
+          const tone = ch.percentage >= 80 ? "good" : ch.percentage >= 60 ? "mid" : "weak";
+          const label = ch.percentage >= 80 ? "ممتاز" : ch.percentage >= 60 ? "جيد" : "محتاج مراجعة!";
+          return `<div class="mock-bd-item tone-${tone}">
+            <div class="flex-between mb-1" style="gap:8px;"><strong class="text-sm" dir="auto">${esc(ch.title)}</strong><span class="badge ${tone === "good" ? "badge-success" : tone === "mid" ? "badge-info" : "badge-warning"}">${ch.percentage}% • ${label}</span></div>
+            <div class="progress-track" style="height:8px;"><div class="progress-fill" style="width:${ch.percentage}%"></div></div>
+            <div class="flex-between text-xs text-muted mt-1"><span>${ch.correctCount} / ${ch.totalItems} صحيح</span><span class="mono">${ch.earnedPoints} / ${ch.totalPoints} درجة</span></div>
+          </div>`;
+        }).join("")}</div></div>` : "";
       const xpNote = !savedId
         ? `الجولة متحفظتش، فالـ XP لسه متضافش. ${esc(problem)}`
         : earned > 0
@@ -637,6 +653,7 @@ export function createStudyRunner(app) {
           <div class="study-stat-tile weak"><span class="text-xs fw-bold">محتاجة مراجعة</span><strong>${S.weak.length}</strong></div>
           <div class="study-stat-tile xp"><span class="text-xs fw-bold">XP الجولة</span><strong id="sum-xp">${run}</strong><small>اتضاف +${earned}</small></div>
         </div>
+        ${chapterBdHtml}
         ${weakItems.length ? `<div class="study-weak-list"><h3>🎯 راجع دول قبل الامتحان</h3>${weakItems.slice(0, 6).map((it) => `<div class="study-weak-item" dir="auto"><span class="study-q-num">${esc(it.label)}</span><span>${esc(String(it.question.q || "").slice(0, 110))}</span></div>`).join("")}${weakItems.length > 6 ? `<p class="text-xs text-muted">+ ${weakItems.length - 6} تانيين</p>` : ""}</div>` : `<p class="study-weak-none">🎉 مفيش ولا سؤال محتاج مراجعة!</p>`}
         <p class="study-xp-breakdown">${xpNote}</p>
         <div class="flex-row flex-wrap mt-4" style="justify-content:center;gap:10px;">

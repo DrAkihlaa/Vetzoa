@@ -1687,3 +1687,23 @@ html[data-theme="light"] .week-day.on .week-dot{
   .q-match-row{flex-direction:column;align-items:stretch}
   .q-match-row .q-pair-arrow{display:none}
 }
+
+/* ============================== MOCK EXAM GENERATOR & CHAPTER BREAKDOWN (v56) ============================== */
+.mock-ch-list{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px;max-height:210px;overflow-y:auto;padding:2px}
+.mock-ch-item{display:flex;align-items:center;gap:8px;padding:.58rem .8rem;border-radius:14px;background:var(--bg-elevated);border:1.5px solid var(--border-subtle);cursor:pointer;transition:border-color 140ms ease,background 140ms ease}
+.mock-ch-item.active{border-color:var(--brand-primary);background:var(--brand-primary-soft)}
+.mock-ch-item span:nth-child(2){flex:1;min-width:0;font-size:.84rem;font-weight:700;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.mock-ch-item input{accent-color:var(--brand-primary);width:16px;height:16px;flex-shrink:0}
+
+.mock-preview-box{padding:.9rem 1.05rem;border-radius:16px;background:linear-gradient(135deg,rgba(71,104,245,.12),rgba(12,227,182,.09));border:1.5px solid color-mix(in srgb,#4768f5 32%,var(--border-subtle))}
+
+.mock-breakdown-card{border-color:color-mix(in srgb,#4768f5 30%,var(--border-subtle))!important}
+.mock-bd-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px}
+.mock-bd-item{padding:.85rem 1rem;border-radius:16px;background:var(--bg-elevated);border:1.5px solid var(--border-subtle)}
+.mock-bd-item.tone-good{border-color:rgba(43,228,139,.4)}
+.mock-bd-item.tone-mid{border-color:rgba(71,104,245,.4)}
+.mock-bd-item.tone-weak{border-color:rgba(255,159,28,.45)}
+
+@media (max-width:680px){
+  .mock-ch-list,.mock-bd-grid{grid-template-columns:1fr}
+}

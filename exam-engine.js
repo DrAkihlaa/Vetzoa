@@ -212,6 +212,9 @@ export function normalizeQuestion(raw, { allowPassage = true } = {}) {
   const explanation = String(src.explanation || src.note || "").trim();
   const pointsRaw = Number(src.points ?? src.marks ?? 1);
   const points = Number.isFinite(pointsRaw) && pointsRaw > 0 ? Math.round(pointsRaw * 2) / 2 : 1;
+  const srcMeta = {};
+  if (src.sourceExamId) srcMeta.sourceExamId = String(src.sourceExamId);
+  if (src.sourceTitle) srcMeta.sourceTitle = String(src.sourceTitle);
 
   if (type === "passage") {
     const passage = String(src.passage || src.passageText || src.text || src.q || "").trim();
@@ -221,12 +224,13 @@ export function normalizeQuestion(raw, { allowPassage = true } = {}) {
       : Array.isArray(src.questions)
         ? src.questions
         : [];
-    const subQuestions = rawSubs.map((sq) => normalizeQuestion(sq, { allowPassage: false }));
+    const subQuestions = rawSubs.map((sq) => normalizeQuestion({ ...srcMeta, ...sq }, { allowPassage: false }));
     return {
       type: "passage",
       title,
       passage,
       imageUrl,
+      ...srcMeta,
       subQuestions
     };
   }
@@ -245,7 +249,8 @@ export function normalizeQuestion(raw, { allowPassage = true } = {}) {
       imageUrl,
       answer: tfAnswer !== null ? tfAnswer : true,
       points,
-      explanation
+      explanation,
+      ...srcMeta
     };
   }
 
@@ -274,7 +279,8 @@ export function normalizeQuestion(raw, { allowPassage = true } = {}) {
       caseSensitive: Boolean(src.caseSensitive),
       fuzzyMatch: src.fuzzyMatch !== false,
       points,
-      explanation
+      explanation,
+      ...srcMeta
     };
   }
 
@@ -292,7 +298,8 @@ export function normalizeQuestion(raw, { allowPassage = true } = {}) {
       imageUrl,
       pairs: pairs.length > 0 ? pairs : [{ left: "", right: "" }, { left: "", right: "" }],
       points,
-      explanation
+      explanation,
+      ...srcMeta
     };
   }
 
@@ -312,7 +319,8 @@ export function normalizeQuestion(raw, { allowPassage = true } = {}) {
       imageUrl,
       labels,
       points,
-      explanation
+      explanation,
+      ...srcMeta
     };
   }
 
@@ -327,7 +335,8 @@ export function normalizeQuestion(raw, { allowPassage = true } = {}) {
       allowCanvas: src.allowCanvas !== false,
       allowUpload: src.allowUpload !== false,
       points,
-      explanation
+      explanation,
+      ...srcMeta
     };
   }
 
@@ -346,7 +355,8 @@ export function normalizeQuestion(raw, { allowPassage = true } = {}) {
       imageUrl,
       items,
       points,
-      explanation
+      explanation,
+      ...srcMeta
     };
   }
 
@@ -372,7 +382,8 @@ export function normalizeQuestion(raw, { allowPassage = true } = {}) {
       columns,
       rows,
       points,
-      explanation
+      explanation,
+      ...srcMeta
     };
   }
 
@@ -399,7 +410,8 @@ export function normalizeQuestion(raw, { allowPassage = true } = {}) {
       fields,
       gradingMode,
       points,
-      explanation
+      explanation,
+      ...srcMeta
     };
   }
 
@@ -413,7 +425,8 @@ export function normalizeQuestion(raw, { allowPassage = true } = {}) {
     options,
     answer,
     points,
-    explanation
+    explanation,
+    ...srcMeta
   };
 }
 
@@ -422,16 +435,184 @@ export function normalizeQuestion(raw, { allowPassage = true } = {}) {
  */
 export function cleanQuestionForStorage(q) {
   const norm = normalizeQuestion(q);
+  const srcMeta = {};
+  if (q && q.sourceExamId) srcMeta.sourceExamId = String(q.sourceExamId);
+  if (q && q.sourceTitle) srcMeta.sourceTitle = String(q.sourceTitle);
   if (norm.type === "passage") {
     return {
       type: "passage",
       title: norm.title,
       passage: norm.passage,
       imageUrl: norm.imageUrl,
-      subQuestions: norm.subQuestions.map((sq) => cleanQuestionForStorage(sq))
+      ...srcMeta,
+      subQuestions: norm.subQuestions.map((sq) => cleanQuestionForStorage({ ...sq, ...srcMeta }))
     };
   }
-  return norm;
+  return { ...norm, ...srcMeta };
+}
+
+/**
+ * Shuffle helper for mock exam generation.
+ */
+function shuffleList(arr) {
+  const a = [...arr];
+  for (let i = a.length - 1; i > 0; i--) {
+    const j = Math.floor(Math.random() * (i + 1));
+    [a[i], a[j]] = [a[j], a[i]];
+  }
+  return a;
+}
+
+export function questionPromptKey(q) {
+  const base = q.type === "passage" ? (q.passage || q.title || "") : (q.q || "");
+  return `${q.type}::${normalizeArabicAndText(base).slice(0, 140)}`;
+}
+
+/**
+ * Build a balanced simulation exam by pulling questions equally from selected chapter exams
+ * with automatic spillover redistribution when a chapter has fewer questions than its share.
+ * Skips any question key present in `excludeKeys` (e.g. already used in earlier mock exams).
+ */
+export function buildBalancedMockQuestions(sourceExams = [], { targetCount = 50, allowedTypes = null, shuffleOrder = true, excludeKeys = null } = {}) {
+  const goal = Math.max(1, Math.trunc(Number(targetCount) || 50));
+  const typeSet = Array.isArray(allowedTypes) && allowedTypes.length > 0 ? new Set(allowedTypes) : null;
+  const globalSeen = new Set();
+  const excludedSet = excludeKeys instanceof Set ? excludeKeys : new Set();
+  let excludedCount = 0;
+
+  const pools = sourceExams.map((ex) => {
+    const rawQs = Array.isArray(ex.questions) ? ex.questions : [];
+    const items = [];
+    for (const raw of rawQs) {
+      const q = normalizeQuestion(raw);
+      if (typeSet && !typeSet.has(q.type)) continue;
+      if (q.type === "passage" && (!q.subQuestions || q.subQuestions.length === 0)) continue;
+      if (q.type !== "passage" && !String(q.q || "").trim()) continue;
+      const key = questionPromptKey(q);
+      if (excludedSet.has(key)) {
+        excludedCount += 1;
+        continue;
+      }
+      if (globalSeen.has(key)) continue;
+      globalSeen.add(key);
+      const tagged = cleanQuestionForStorage({
+        ...q,
+        sourceExamId: String(ex.id || ""),
+        sourceTitle: String(ex.title || ex.titleAr || ex.titleEn || "شابتر")
+      });
+      items.push(tagged);
+    }
+    return {
+      examId: String(ex.id || ""),
+      title: String(ex.title || ex.titleAr || ex.titleEn || "شابتر"),
+      available: items.length,
+      pool: shuffleList(items),
+      picked: []
+    };
+  });
+
+  // Iterative equal-share allocation with spillover when a chapter runs out
+  let remaining = goal;
+  while (remaining > 0) {
+    const active = pools.filter((p) => p.pool.length > 0);
+    if (active.length === 0) break;
+    const baseShare = Math.floor(remaining / active.length);
+    let movedAny = false;
+
+    if (baseShare > 0) {
+      for (const p of active) {
+        const take = Math.min(baseShare, p.pool.length);
+        if (take > 0) {
+          p.picked.push(...p.pool.splice(0, take));
+          remaining -= take;
+          movedAny = true;
+        }
+      }
+    } else {
+      // Distribute remainder (+1 each) prioritizing chapters with the most remaining questions
+      const byMost = [...active].sort((a, b) => b.pool.length - a.pool.length);
+      for (const p of byMost) {
+        if (remaining <= 0) break;
+        if (p.pool.length > 0) {
+          p.picked.push(p.pool.shift());
+          remaining -= 1;
+          movedAny = true;
+        }
+      }
+    }
+    if (!movedAny) break;
+  }
+
+  let combined = pools.flatMap((p) => p.picked);
+  if (shuffleOrder) combined = shuffleList(combined);
+
+  const chapterDistribution = pools.map((p) => ({
+    examId: p.examId,
+    title: p.title,
+    available: p.available,
+    picked: p.picked.length
+  }));
+
+  return {
+    questions: combined,
+    chapterDistribution,
+    requestedCount: goal,
+    actualCount: combined.length,
+    shortage: Math.max(0, goal - combined.length),
+    excludedCount
+  };
+}
+
+/**
+ * Compute per-chapter performance breakdown from evaluateExamAttempt blocks
+ * for mock exams whose questions carry sourceExamId/sourceTitle tags.
+ */
+export function computeChapterBreakdown(evalRes, rawQuestions = []) {
+  const blocks = Array.isArray(evalRes?.blocks) ? evalRes.blocks : [];
+  const map = new Map();
+
+  const record = (sourceTitle, sourceExamId, earned, max, status) => {
+    const key = sourceExamId || sourceTitle;
+    if (!key) return;
+    if (!map.has(key)) {
+      map.set(key, {
+        examId: sourceExamId || "",
+        title: sourceTitle || "شابتر",
+        earnedPoints: 0,
+        totalPoints: 0,
+        correctCount: 0,
+        totalItems: 0
+      });
+    }
+    const entry = map.get(key);
+    entry.earnedPoints += Number(earned || 0);
+    entry.totalPoints += Number(max || 0);
+    entry.totalItems += 1;
+    if (status === "correct") entry.correctCount += 1;
+  };
+
+  blocks.forEach((blk) => {
+    const orig = rawQuestions[blk.qIdx] || {};
+    const title = orig.sourceTitle || blk.question?.sourceTitle || "";
+    const eid = orig.sourceExamId || blk.question?.sourceExamId || "";
+    if (!title && !eid) return;
+    if (blk.type === "passage") {
+      (blk.subResults || []).forEach((sr) => {
+        const sTitle = sr.question?.sourceTitle || title;
+        const sId = sr.question?.sourceExamId || eid;
+        record(sTitle, sId, sr.earnedPoints, sr.maxPoints, sr.status);
+      });
+    } else {
+      record(title, eid, blk.earnedPoints, blk.maxPoints, blk.status);
+    }
+  });
+
+  return [...map.values()].map((c) => ({
+    ...c,
+    earnedPoints: Math.round(c.earnedPoints * 2) / 2,
+    totalPoints: Math.round(c.totalPoints * 2) / 2,
+    percentage: c.totalPoints > 0 ? Math.round((c.earnedPoints / c.totalPoints) * 100) : 0
+  }));
 }
 
 export function getExamStats(exam) {
@@ -1052,6 +1233,7 @@ export function evaluateExamAttempt(rawQuestions, answers, selfRatings = {}, aiG
 
   return {
     blocks,
+    rawQuestions: Array.isArray(rawQuestions) ? rawQuestions : [],
     pendingSelfReviewItems,
     earnedPoints,
     totalPoints,

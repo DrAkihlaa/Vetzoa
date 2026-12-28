@@ -41,6 +41,9 @@ import {
   optionIndexToLetter,
   normalizeQuestion,
   cleanQuestionForStorage,
+  buildBalancedMockQuestions,
+  computeChapterBreakdown,
+  questionPromptKey,
   getExamStats,
   gradeSingleQuestion,
   evaluateExamAttempt,
@@ -1628,7 +1631,7 @@ async function renderStudentDash(container) {
 
   const exams = examsSnap.docs
     .map((d) => ({ id: d.id, ...d.data() }))
-    .filter((ex) => ex.isPublished === true)
+    .filter((ex) => ex.isPublished === true || isAdmin())
     .sort((a, b) => toMillis(b.createdAt) - toMillis(a.createdAt))
     .slice(0, 4);
 
@@ -2045,7 +2048,7 @@ async function renderCourses(container, filterMode = "my") {
 
   const subjects = sortByOrder(subjSnap.docs.map((d) => ({ id: d.id, ...d.data() })).filter((s) => s.isActive !== false));
   const lectures = lecsSnap.docs.map((d) => ({ id: d.id, ...d.data() })).filter((l) => l.isActive !== false);
-  const exams = examsSnap.docs.map((d) => ({ id: d.id, ...d.data() })).filter((ex) => ex.isPublished === true);
+  const exams = examsSnap.docs.map((d) => ({ id: d.id, ...d.data() })).filter((ex) => ex.isPublished === true || isAdmin());
   const completedIds = Array.isArray(state.profile?.completedLectureIds) ? state.profile.completedLectureIds : [];
 
   const yearId = state.profile?.academicYearId || "";
@@ -2175,7 +2178,7 @@ async function renderSubjectDetail(container, subjectId) {
 
   const subject = { id: subSnap.id, ...subSnap.data() };
   const lectures = sortByOrder(lecsSnap.docs.map((d) => ({ id: d.id, ...d.data() })).filter((l) => l.isActive !== false));
-  const exams = examsSnap.docs.map((d) => ({ id: d.id, ...d.data() })).filter((ex) => ex.isPublished === true);
+  const exams = examsSnap.docs.map((d) => ({ id: d.id, ...d.data() })).filter((ex) => ex.isPublished === true || isAdmin());
   const completedIds = Array.isArray(state.profile?.completedLectureIds) ? state.profile.completedLectureIds : [];
   const doneCount = lectures.filter((l) => completedIds.includes(l.id)).length;
   const pct = lectures.length > 0 ? Math.round((doneCount / lectures.length) * 100) : 0;
@@ -3075,6 +3078,33 @@ function renderGradedExamView(container, {
   const resultMascot = legacyNoAnswers ? "think" : percentage >= 85 ? "cheer" : passed ? "happy" : "sad";
   const resultCharId = legacyNoAnswers ? "pino" : percentage >= 85 ? "mimi" : passed ? "loka" : "toto";
   const resultChar = getMascot(resultCharId);
+  const rawQuestionsRef = evalRes.rawQuestions || [];
+  const chapterStats = computeChapterBreakdown(evalRes, rawQuestionsRef);
+  const chapterBreakdownHtml = chapterStats.length >= 1 ? `
+    <section class="card mock-breakdown-card mb-4">
+      <div class="card-header" style="margin-bottom:12px;">
+        <h2 class="card-title">${ico("layers", "ico-sm")} تحليل الأداء حسب الشابتر</h2>
+        <span class="badge badge-info">${chapterStats.length} شباتر</span>
+      </div>
+      <div class="mock-bd-grid">
+        ${chapterStats.map((ch) => {
+          const tone = ch.percentage >= 80 ? "good" : ch.percentage >= 60 ? "mid" : "weak";
+          const label = ch.percentage >= 80 ? "ممتاز" : ch.percentage >= 60 ? "جيد" : "محتاج مراجعة!";
+          return `
+            <div class="mock-bd-item tone-${tone}">
+              <div class="flex-between mb-1" style="gap:8px;">
+                <strong class="text-sm" dir="auto">${esc(ch.title)}</strong>
+                <span class="badge ${tone === "good" ? "badge-success" : tone === "mid" ? "badge-info" : "badge-warning"}">${ch.percentage}% • ${label}</span>
+              </div>
+              <div class="progress-track" style="height:8px;"><div class="progress-fill" style="width:${ch.percentage}%"></div></div>
+              <div class="flex-between text-xs text-muted mt-1">
+                <span>${ch.correctCount} / ${ch.totalItems} صحيح</span>
+                <span class="mono">${ch.earnedPoints} / ${ch.totalPoints} درجة</span>
+              </div>
+            </div>`;
+        }).join("")}
+      </div>
+    </section>` : "";
 
   const matchesFilter = (status) => {
     if (legacyNoAnswers) return true;
@@ -3153,6 +3183,8 @@ function renderGradedExamView(container, {
       </div>
     </section>
 
+    ${!legacyNoAnswers && chapterBreakdownHtml ? chapterBreakdownHtml : ""}
+
     ${legacyNote ? `<div class="alert alert-warning text-sm mb-4">${esc(legacyNote)}</div>` : ""}
 
     ${!legacyNoAnswers ? `
@@ -3197,7 +3229,28 @@ async function renderExamAttemptReview(container, attemptId) {
   }
 
   if (Array.isArray(attempt.questionsSnapshot) && attempt.questionsSnapshot.length > 0) {
-    const questions = attempt.questionsSnapshot.map((q) => normalizeQuestion(q));
+    let questions = attempt.questionsSnapshot.map((q) => normalizeQuestion(q));
+    // Recover chapter source tags for older mock-exam attempts saved before v58
+    const missingMeta = questions.every((q) => !q.sourceTitle && !q.sourceExamId);
+    if (missingMeta && attempt.examId) {
+      const liveSnap = await getDoc(doc(db, "exams", attempt.examId)).catch(() => null);
+      if (liveSnap && liveSnap.exists()) {
+        const liveQs = Array.isArray(liveSnap.data().questions) ? liveSnap.data().questions : [];
+        if (liveQs.some((lq) => lq?.sourceTitle || lq?.sourceExamId)) {
+          const metaByKey = new Map();
+          liveQs.forEach((lq) => {
+            const norm = normalizeQuestion(lq);
+            if (norm.sourceTitle || norm.sourceExamId) {
+              metaByKey.set(questionPromptKey(norm), { sourceExamId: norm.sourceExamId || "", sourceTitle: norm.sourceTitle || "" });
+            }
+          });
+          questions = questions.map((q, idx) => {
+            const hit = metaByKey.get(questionPromptKey(q)) || (liveQs[idx]?.sourceTitle ? { sourceExamId: liveQs[idx].sourceExamId || "", sourceTitle: liveQs[idx].sourceTitle || "" } : null);
+            return hit ? { ...q, ...hit } : q;
+          });
+        }
+      }
+    }
     const restoredAnswers = restoreAnswersFromMap(questions, attempt.answersMap);
     const evalRes = evaluateExamAttempt(questions, restoredAnswers, attempt.selfRatingsMap || {}, attempt.aiGradesMap || {});
     renderGradedExamView(container, {
@@ -3259,7 +3312,7 @@ async function renderExamsList(container, selectedSubjectId = "all", activeTab =
   const subjects = sortByOrder(subjSnap.docs.map((d) => ({ id: d.id, ...d.data() })).filter((s) => s.isActive !== false));
   const allExams = examsSnap.docs
     .map((d) => ({ id: d.id, ...d.data() }))
-    .filter((ex) => ex.isPublished === true)
+    .filter((ex) => ex.isPublished === true || isAdmin())
     .sort((a, b) => toMillis(b.createdAt) - toMillis(a.createdAt));
 
   const attempts = attemptsSnap.docs
@@ -3356,7 +3409,10 @@ async function renderExamsList(container, selectedSubjectId = "all", activeTab =
               <div>
                 <div class="flex-between mb-3">
                   ${sub ? `<span class="badge badge-info mono">${esc(sub.code)}</span>` : "<span></span>"}
-                  <span class="badge ${typeMeta.badge}">${esc(state.lang === "ar" ? typeMeta.ar : typeMeta.en)}</span>
+                  <div class="flex-row flex-wrap" style="gap:5px;">
+                    ${ex.isPublished !== true ? `<span class="badge badge-warning">مخفي • للأدمن فقط</span>` : ""}
+                    <span class="badge ${typeMeta.badge}">${esc(state.lang === "ar" ? typeMeta.ar : typeMeta.en)}</span>
+                  </div>
                 </div>
                 <h3 class="mb-2">${esc(pick(ex, "title"))}</h3>
                 <div class="flex-row flex-wrap text-xs text-muted mb-3">
@@ -3425,6 +3481,10 @@ async function renderExamRunner(container, examId) {
   }
 
   const exam = { id: snap.id, ...snap.data() };
+  if (exam.isPublished !== true && !isAdmin()) {
+    container.innerHTML = `<div class="empty-state"><p class="mb-4">هذا الاختبار غير منشور حاليًا للطلاب.</p><a href="#/exams" class="btn btn-primary">${esc(t("backToExams"))}</a></div>`;
+    return;
+  }
   const subSnap = exam.subjectId ? await getDoc(doc(db, "subjects", exam.subjectId)).catch(() => null) : null;
   const subjectObj = subSnap && subSnap.exists() ? subSnap.data() : null;
   const subjectLabel = subjectObj
@@ -4359,7 +4419,7 @@ function getStudyHearts(exam) {
 }
 
 const renderStudyQuizRunner = createStudyRunner({
-  state, esc, t, ico, pick, safeUrl, safeImgUrl, mascot, toast, openModal, mapError, qTypeBadge,
+  state, esc, t, ico, pick, safeUrl, safeImgUrl, mascot, toast, openModal, mapError, qTypeBadge, isAdmin,
   squad: { MASCOTS, MASCOT_IDS, getMascot, getActiveMascotId, setActiveMascotId, renderMascot, squadRowHtml, squadPickerHtml, drawGameLine, resetGameDialogueDecks },
   awardXp, xpPop, getStudyHearts, loadAiConfig,
   callAi: callAiProvider,
@@ -5953,7 +6013,10 @@ async function renderAdminExams(container, selectedExamId = null) {
     </div>
 
     <div class="card mb-6">
-      <div class="card-header"><h2 class="card-title">+ إنشاء اختبار جديد</h2></div>
+      <div class="card-header flex-wrap" style="gap:10px;">
+        <h2 class="card-title">+ إنشاء اختبار جديد</h2>
+        <button type="button" class="btn btn-primary btn-sm" id="open-mock-gen-btn" ${exams.length === 0 ? "disabled" : ""}>${ico("sparkles", "ico-sm")} إنشاء امتحان شامل (محاكاة)</button>
+      </div>
       <form id="create-exam-form" class="grid grid-cols-4">
         <select name="subjectId" class="form-control" required>
           ${subjects.map((s) => `<option value="${esc(s.id)}">${esc(s.code)} — ${esc(pick(s, "name"))}</option>`).join("")}
@@ -6472,6 +6535,235 @@ async function renderAdminExams(container, selectedExamId = null) {
   }
 
   container.querySelector("#ai-settings-open-btn")?.addEventListener("click", openAiSettingsModal);
+
+  container.querySelector("#open-mock-gen-btn")?.addEventListener("click", () => {
+    let selectedSubId = subjects[0]?.id || "";
+    let targetCount = 50;
+    let shuffleOrder = true;
+    let excludePreviousMocks = true;
+    let selectedExamIds = new Set();
+    let selectedTypes = new Set(Object.keys(QUESTION_TYPES));
+
+    const getSubExams = (subId) => exams.filter((e) => e.subjectId === subId && !e.isMockExam && getExamStats(e).blockCount > 0);
+    const getPreviousMockExams = (subId) => exams.filter((e) => e.subjectId === subId && e.isMockExam);
+    const getUsedKeysForSubject = (subId) => {
+      const keys = new Set();
+      getPreviousMockExams(subId).forEach((m) => {
+        (Array.isArray(m.questions) ? m.questions : []).forEach((q) => {
+          keys.add(questionPromptKey(normalizeQuestion(q)));
+        });
+      });
+      return keys;
+    };
+
+    const initSub = (subId) => {
+      selectedSubId = subId;
+      selectedExamIds = new Set(getSubExams(subId).map((e) => e.id));
+    };
+    initSub(selectedSubId);
+
+    const renderModalBody = (close) => {
+      const panel = document.querySelector(".modal-panel > div:last-child");
+      if (!panel) return;
+      const subObj = subjects.find((s) => s.id === selectedSubId);
+      const subExams = getSubExams(selectedSubId);
+      const prevMocks = getPreviousMockExams(selectedSubId);
+      const usedKeys = excludePreviousMocks ? getUsedKeysForSubject(selectedSubId) : null;
+      const chosenExams = subExams
+        .filter((e) => selectedExamIds.has(e.id))
+        .map((e) => ({ id: e.id, title: pick(e, "title") || e.titleAr || "شابتر", questions: e.questions || [] }));
+      const preview = buildBalancedMockQuestions(chosenExams, {
+        targetCount,
+        allowedTypes: selectedTypes.size > 0 && selectedTypes.size < Object.keys(QUESTION_TYPES).length ? [...selectedTypes] : null,
+        shuffleOrder,
+        excludeKeys: usedKeys
+      });
+      const defaultTitle = `امتحان شامل (محاكاة) — ${subObj ? (subObj.code || pick(subObj, "name")) : "مادة"} (${preview.actualCount || targetCount} سؤال)`;
+
+      panel.innerHTML = `
+        <form id="mock-gen-form" class="stack" style="gap:14px;">
+          <div class="grid grid-cols-2">
+            <div class="form-group" style="margin:0;">
+              <label class="form-label">اختر المادة</label>
+              <select id="mg-subject" class="form-control">
+                ${subjects.map((s) => `<option value="${esc(s.id)}" ${s.id === selectedSubId ? "selected" : ""}>${esc(s.code)} — ${esc(pick(s, "name"))}</option>`).join("")}
+              </select>
+            </div>
+            <div class="form-group" style="margin:0;">
+              <label class="form-label">عنوان الامتحان الشامل</label>
+              <input id="mg-title" class="form-control" value="${esc(defaultTitle)}" required />
+            </div>
+          </div>
+
+          <div>
+            <div class="flex-between mb-2">
+              <label class="form-label" style="margin:0;">الشباتر / الاختبارات المصدر (${chosenExams.length}/${subExams.length})</label>
+              <div class="flex-row" style="gap:6px;">
+                <button type="button" class="btn btn-secondary btn-sm" id="mg-sel-all">تحديد الكل</button>
+                <button type="button" class="btn btn-outline btn-sm" id="mg-sel-none">مسح</button>
+              </div>
+            </div>
+            ${subExams.length === 0
+              ? `<div class="empty-state" style="padding:1rem;">لا توجد اختبارات فيها أسئلة لهذه المادة بعد.</div>`
+              : `<div class="mock-ch-list">${subExams.map((ex) => {
+                  const st = getExamStats(ex);
+                  const chk = selectedExamIds.has(ex.id);
+                  return `<label class="mock-ch-item ${chk ? "active" : ""}">
+                    <input type="checkbox" data-mg-ex="${esc(ex.id)}" ${chk ? "checked" : ""} />
+                    <span dir="auto">${esc(pick(ex, "title"))}</span>
+                    <span class="badge badge-gold">${st.blockCount} سؤال</span>
+                  </label>`;
+                }).join("")}</div>`}
+          </div>
+
+          <div class="grid grid-cols-2">
+            <div>
+              <label class="form-label">عدد الأسئلة المطلوب</label>
+              <div class="flex-row flex-wrap" style="gap:6px;margin-bottom:8px;">
+                ${[20, 30, 50, 60, 100].map((n) => `<button type="button" class="sg-mood-btn ${targetCount === n ? "active" : ""}" data-mg-count="${n}">${n}</button>`).join("")}
+              </div>
+              <input id="mg-count-inp" type="number" min="1" max="300" class="form-control" value="${targetCount}" />
+            </div>
+            <div class="grid grid-cols-3" style="gap:8px;align-content:start;">
+              <div>
+                <label class="form-label">المدة (د)</label>
+                <input id="mg-duration" type="number" min="0" class="form-control" value="${Math.max(15, Math.round(targetCount * 1.2))}" />
+              </div>
+              <div>
+                <label class="form-label">XP</label>
+                <input id="mg-xp" type="number" min="0" class="form-control" value="150" />
+              </div>
+              <div>
+                <label class="form-label">القلوب</label>
+                <input id="mg-hearts" type="number" min="0" max="10" class="form-control" value="5" />
+              </div>
+            </div>
+          </div>
+
+          <div>
+            <label class="form-label">أنواع الأسئلة المسموح بسحبها</label>
+            <div class="flex-row flex-wrap" style="gap:6px;">
+              ${Object.entries(QUESTION_TYPES).map(([k, meta]) => {
+                const on = selectedTypes.has(k);
+                return `<button type="button" class="sg-mood-btn ${on ? "active" : ""}" data-mg-type="${k}">${esc(meta.shortAr)}</button>`;
+              }).join("")}
+              <button type="button" class="btn btn-secondary btn-sm" id="mg-obj-only">موضوعي فقط (MCQ+TF)</button>
+            </div>
+          </div>
+
+          <div class="mock-preview-box">
+            <div class="flex-between flex-wrap mb-2" style="gap:8px;">
+              <strong>معاينة التوزيع المتساوي (${preview.actualCount} / ${targetCount} سؤال)</strong>
+              <label class="text-xs fw-bold" style="display:flex;align-items:center;gap:5px;cursor:pointer;">
+                <input type="checkbox" id="mg-shuffle" ${shuffleOrder ? "checked" : ""} /> خلط الترتيب عشوائيًا
+              </label>
+            </div>
+            ${prevMocks.length > 0 ? `
+              <label class="text-xs fw-bold mb-2" style="display:flex;align-items:center;gap:6px;cursor:pointer;color:var(--brand-primary);">
+                <input type="checkbox" id="mg-exclude-prev" ${excludePreviousMocks ? "checked" : ""} />
+                منع تكرار أسئلة الامتحانات الشاملة السابقة (${prevMocks.length} شامل سابق${preview.excludedCount > 0 ? ` — تم استبعاد ${preview.excludedCount} سؤال` : ""})
+              </label>` : ""}
+            <div class="flex-row flex-wrap" style="gap:6px;">
+              ${preview.chapterDistribution.map((c) => `<span class="badge ${c.picked > 0 ? "badge-info" : "badge-neutral"}">${esc(c.title)}: ${c.picked} / ${c.available}</span>`).join("") || `<span class="text-xs text-muted">اختر شابتر واحد على الأقل.</span>`}
+            </div>
+            ${preview.shortage > 0 && preview.actualCount > 0 ? `<div class="text-xs text-warning mt-2 fw-bold">تنبيه: المتاح الجديد أقل من المطلوب بـ ${preview.shortage} سؤال — سيتم سحب كل المتاح (${preview.actualCount}).</div>` : ""}
+            ${preview.actualCount === 0 && preview.excludedCount > 0 ? `<div class="text-xs text-warning mt-2 fw-bold">كل الأسئلة المتاحة استُخدمت في الامتحانات الشاملة السابقة! شيل علامة الصح بالأعلى لو عايز تبدأ دورة جديدة.</div>` : ""}
+          </div>
+
+          <div class="modal-footer">
+            <label class="text-xs fw-bold" style="display:flex;align-items:center;gap:6px;cursor:pointer;margin-inline-end:auto;">
+              <input type="checkbox" id="mg-publish" checked /> نشر فورًا للطلاب
+            </label>
+            <button type="button" class="btn btn-secondary" id="mg-cancel">إلغاء</button>
+            <button type="submit" class="btn btn-primary" ${preview.actualCount === 0 ? "disabled" : ""}>إنشاء وحفظ الامتحان (${preview.actualCount})</button>
+          </div>
+        </form>`;
+
+      panel.querySelector("#mg-cancel").onclick = close;
+      panel.querySelector("#mg-subject").onchange = (e) => { initSub(e.target.value); renderModalBody(close); };
+      panel.querySelector("#mg-sel-all").onclick = () => { selectedExamIds = new Set(subExams.map((e) => e.id)); renderModalBody(close); };
+      panel.querySelector("#mg-sel-none").onclick = () => { selectedExamIds.clear(); renderModalBody(close); };
+      panel.querySelectorAll("[data-mg-ex]").forEach((cb) => {
+        cb.onchange = () => {
+          if (cb.checked) selectedExamIds.add(cb.dataset.mgEx);
+          else selectedExamIds.delete(cb.dataset.mgEx);
+          renderModalBody(close);
+        };
+      });
+      panel.querySelectorAll("[data-mg-count]").forEach((b) => {
+        b.onclick = () => { targetCount = Number(b.dataset.mgCount); renderModalBody(close); };
+      });
+      panel.querySelector("#mg-count-inp").onchange = (e) => {
+        targetCount = Math.max(1, Math.min(300, Number(e.target.value || 50)));
+        renderModalBody(close);
+      };
+      panel.querySelectorAll("[data-mg-type]").forEach((b) => {
+        b.onclick = () => {
+          const k = b.dataset.mgType;
+          if (selectedTypes.has(k)) { if (selectedTypes.size > 1) selectedTypes.delete(k); }
+          else selectedTypes.add(k);
+          renderModalBody(close);
+        };
+      });
+      panel.querySelector("#mg-obj-only").onclick = () => {
+        selectedTypes = new Set(["mcq", "tf"]);
+        renderModalBody(close);
+      };
+      panel.querySelector("#mg-shuffle").onchange = (e) => { shuffleOrder = e.target.checked; };
+      panel.querySelector("#mg-exclude-prev")?.addEventListener("change", (e) => {
+        excludePreviousMocks = e.target.checked;
+        renderModalBody(close);
+      });
+
+      panel.querySelector("#mock-gen-form").onsubmit = async (e) => {
+        e.preventDefault();
+        const titleAr = panel.querySelector("#mg-title").value.trim() || defaultTitle;
+        const durationMinutes = Number(panel.querySelector("#mg-duration").value || 0);
+        const xpReward = Number(panel.querySelector("#mg-xp").value || 0);
+        const studyHearts = Math.min(10, Math.max(0, Math.trunc(Number(panel.querySelector("#mg-hearts").value ?? 5))));
+        const isPublished = Boolean(panel.querySelector("#mg-publish").checked);
+
+        const finalBuild = buildBalancedMockQuestions(chosenExams, {
+          targetCount,
+          allowedTypes: selectedTypes.size > 0 && selectedTypes.size < Object.keys(QUESTION_TYPES).length ? [...selectedTypes] : null,
+          shuffleOrder,
+          excludeKeys: excludePreviousMocks ? getUsedKeysForSubject(selectedSubId) : null
+        });
+        if (finalBuild.actualCount === 0) return toast("لا توجد أسئلة مطابقة للاختيار.", "warning");
+
+        const ref = await addDoc(collection(db, "exams"), {
+          subjectId: selectedSubId,
+          examType: "mock_final",
+          isMockExam: true,
+          mockMeta: {
+            sourceExamIds: chosenExams.map((x) => x.id),
+            targetCount,
+            actualCount: finalBuild.actualCount,
+            chapterDistribution: finalBuild.chapterDistribution
+          },
+          titleAr,
+          titleEn: titleAr,
+          durationMinutes,
+          xpReward,
+          studyHearts,
+          isPublished,
+          questions: finalBuild.questions,
+          createdBy: state.user.uid,
+          createdAt: serverTimestamp()
+        });
+        close();
+        toast(`تم إنشاء الامتحان الشامل (${finalBuild.actualCount} سؤال من ${chosenExams.length} شابتر) بنجاح!`, "success");
+        renderAdminExams(container, ref.id);
+      };
+    };
+
+    openModal({
+      title: "إنشاء امتحان شامل (محاكاة الفاينل)",
+      panelClass: "modal-xl",
+      bodyHtml: `<div class="loading-screen" style="min-height:120px;"><div class="spinner"></div></div>`,
+      onMount: (close) => renderModalBody(close)
+    });
+  });
 
   container.querySelector("#create-exam-form").onsubmit = async (e) => {
     e.preventDefault();
