@@ -402,6 +402,42 @@ export function createStudyRunner(app) {
       if (!retry) setFirstAnswer(item, value);
       if (skip) return applyOutcome(gradeSingleQuestion(q, null), { skipped: true, xpBefore });
 
+      // Phase 2 security: when answer keys are separated into examAnswerKeys/{examId},
+      // grade EVERY question type server-side on the Worker and reveal the answer only after answering.
+      if (exam.hasSeparatedAnswerKeys === true && typeof app.gradeStudyItemViaWorker === "function") {
+        S.phase = "checking"; renderStep();
+        if (!aiConfig) aiConfig = await app.loadAiConfig();
+        try {
+          const wRes = await app.gradeStudyItemViaWorker({
+            examId: exam.id,
+            questionKey: item.key,
+            answer: value,
+            subjectName: subjectLabel
+          }, aiConfig, 20000);
+          if (!alive) return;
+          if (wRes?.reveal && typeof wRes.reveal === "object") {
+            const rev = wRes.reveal;
+            if (rev.answer !== undefined && rev.answer !== null) q.answer = rev.answer;
+            if (Array.isArray(rev.acceptedAnswers)) q.acceptedAnswers = rev.acceptedAnswers;
+            if (Array.isArray(rev.keywords)) q.keywords = rev.keywords;
+            if (rev.explanation) q.explanation = rev.explanation;
+            if (Array.isArray(rev.pairs)) q.pairs = rev.pairs;
+            if (Array.isArray(rev.rows)) q.rows = rev.rows;
+            if (Array.isArray(rev.labels)) q.labels = rev.labels;
+            if (Array.isArray(rev.items)) q.items = rev.items;
+          }
+          if (wRes?.aiGrade && !retry) S.aiGrades[item.key] = wRes.aiGrade;
+          if (wRes?.grade) return applyOutcome(wRes.grade, { xpBefore });
+        } catch (err) {
+          console.error("[VETRION AI] study-game server grading failed:", err?.message || err, err);
+          if (!alive) return;
+          toast(`تعذر التحقق من الإجابة عبر الخادم: ${String(err?.message || err).slice(0, 140)}`, "warning");
+          S.phase = "answering";
+          renderStep();
+          return;
+        }
+      }
+
       if (["essay", "table", "term", "location", "labeling"].includes(q.type) && canAiGradeEssay(q)) {
         S.phase = "checking"; renderStep();
         if (!aiConfig) aiConfig = await app.loadAiConfig();
@@ -420,17 +456,17 @@ export function createStudyRunner(app) {
               ? Object.entries(value).map(([k, v]) => `${k}: ${String(v ?? "").trim()}`).filter((l) => !l.endsWith(": ")).join("\n")
               : String(value || "").trim();
             const single = [{ key: item.key, question: q.q, modelAnswer, keywords: q.keywords || [], studentAnswer, maxPoints: q.points || 1, passageContext: item.passage || "" }];
-            const prompt = buildEssayGradingPrompt(single, { strictness: aiConfig.strictness || "balanced", subjectName: subjectLabel, examTitle });
-            const { rawText, modelUsed } = await app.callAi(prompt, aiConfig, 20000);
-            const aiGrade = parseAiGradingResponse(rawText, single)[item.key];
+            const res = await app.gradeEssaysViaWorker(single, aiConfig, { subjectName: subjectLabel, examTitle }, 20000);
+            const aiGrade = res.grades?.[item.key] || Object.values(res.grades || {})[0] || null;
             if (!alive) return;
             if (aiGrade) {
-              aiGrade.model = modelUsed;
+              aiGrade.model = aiGrade.model || res.modelUsed;
               if (!retry) S.aiGrades[item.key] = aiGrade;
               return applyOutcome(gradeSingleQuestion(q, value, null, aiGrade), { xpBefore });
             }
-          } catch {
-            if (alive) toast("تعذر تصحيح AI، قيّم إجابتك بنفسك", "warning");
+          } catch (err) {
+            console.error("[VETRION AI] study-game grading failed:", err?.message || err, err);
+            if (alive) toast(`تعذر تصحيح AI (${String(err?.message || err).slice(0, 120)}) — قيّم إجابتك بنفسك`, "warning");
           }
         }
         if (!alive) return;
@@ -588,30 +624,66 @@ export function createStudyRunner(app) {
       finished = true;
       const evalRes = liveEval();
       const run = runXp(evalRes);
-      container.innerHTML = `<div class="study-wrap"><div class="card study-interstitial"><div class="spinner" style="margin:0 auto 1rem;"></div><strong>جاري حفظ الجولة...</strong></div></div>`;
+      const clientAttemptId = typeof app.generateClientAttemptId === "function"
+        ? app.generateClientAttemptId("sty")
+        : `sty_${Date.now()}_${Math.random().toString(36).slice(2, 10)}`;
 
-      // الرصيد يزيد بالفرق عن أحسن جولة سابقة فقط. لو معرفناش الأحسن، منضيفش حاجة.
-      let previousBest = null, savedId = null, earned = 0, problem = "";
+      // Offline: do NOT save unverified attempts or grant XP locally.
+      if (typeof app.isOnline === "function" && !app.isOnline()) {
+        if (typeof app.enqueueOfflineAttempt === "function") {
+          app.enqueueOfflineAttempt({
+            localId: clientAttemptId,
+            clientAttemptId,
+            uid,
+            userName: app.state.profile?.fullName || "",
+            examId: exam.id || "",
+            subjectId: exam.subjectId || "",
+            subjectLabel,
+            examType: exam.examType || "quiz",
+            durationMinutes: exam.durationMinutes || 0,
+            examTitle,
+            mode: "study",
+            bestCombo: S.bestCombo,
+            answers: S.firstAnswers,
+            selfRatingsMap: S.selfRatings || {},
+            createdAtIso: new Date().toISOString()
+          });
+        }
+        clearDraft();
+        toast("أنت أوفلاين — تم حفظ الجولة وسيتم التحقق وحساب XP تلقائياً عند عودة الإنترنت.", "warning");
+        if (!container.isConnected) return;
+        renderSummary({ evalRes, run, earned: 0, previousBest: null, savedId: null, problem: "محفوظ محلياً بانتظار المزامنة والتحقق عند عودة الاتصال.", seconds });
+        return;
+      }
+
+      container.innerHTML = `<div class="study-wrap"><div class="card study-interstitial"><div class="spinner" style="margin:0 auto 1rem;"></div><strong>جاري التحقق من الجولة وحفظها...</strong></div></div>`;
+
+      // Phase 2 security: scoring, idempotency, attempt creation, and XP delta happen on the Worker.
+      let previousBest = null, savedId = null, earned = 0, problem = "", verifiedEval = evalRes;
       try {
-        const old = await api.getDocs(api.query(api.collection(api.db, "examAttempts"), api.where("uid", "==", uid)));
-        previousBest = old.docs.map((d) => d.data())
-          .filter((a) => a.examId === exam.id && a.mode === "study")
-          .reduce((best, a) => Math.max(best, maxXp > 0 ? Math.round((Number(a.percentage || 0) / 100) * maxXp) + comboBonusFor(Number(a.bestCombo || 0)) : 0), 0);
-        earned = Math.max(0, run - previousBest);
-        const ref = await api.addDoc(api.collection(api.db, "examAttempts"), {
-          uid, userName: app.state.profile?.fullName || "", mode: "study", bestCombo: S.bestCombo,
-          ...buildExamAttemptPayload({ exam, examTitle: `[مذاكرة] ${examTitle}`, questions, answers: S.firstAnswers, selfRatings: S.selfRatings, aiGrades: S.aiGrades, evalRes, earnedXp: earned }),
-          createdAt: api.serverTimestamp()
+        const res = await app.submitAttemptViaWorker({
+          examId: exam.id,
+          clientAttemptId,
+          answers: S.firstAnswers,
+          selfRatings: S.selfRatings,
+          mode: "study",
+          bestCombo: S.bestCombo,
+          subjectName: subjectLabel
         });
-        savedId = ref.id;
+        savedId = res.attemptId || clientAttemptId;
+        earned = Number(res.earnedXp || 0);
+        previousBest = res.previousBest !== undefined ? res.previousBest : null;
+        if (res.evalRes) verifiedEval = res.evalRes;
+        if (res.stats && !res.duplicate && typeof app.applyServerStats === "function") {
+          app.applyServerStats(res.stats, earned);
+        }
         clearDraft();
       } catch (err) {
         earned = 0;
-        problem = app.mapError(err);
+        problem = String(err?.message || app.mapError(err));
       }
-      if (savedId) await app.awardXp(earned, `وضع المذاكرة: ${examTitle} (${evalRes.percentage}%)`);
       if (!container.isConnected) return;
-      renderSummary({ evalRes, run, earned, previousBest, savedId, problem, seconds });
+      renderSummary({ evalRes: verifiedEval, run, earned, previousBest, savedId, problem, seconds });
     }
 
     function renderSummary({ evalRes, run, earned, previousBest, savedId, problem, seconds }) {
@@ -718,12 +790,16 @@ export function createStudyRunner(app) {
         return `<div class="tf-grid">${box(true, t("trueLabel"), "check")}${box(false, t("falseLabel"), "x")}</div>`;
       }
       if (q.type === "match") {
-        const pairs = q.pairs || [];
+        const leftItems = Array.isArray(q.leftItems) && q.leftItems.length > 0
+          ? q.leftItems
+          : (q.pairs || []).map((p) => p.left);
+        const opts = Array.isArray(q.rightOptions) && q.rightOptions.length > 0
+          ? q.rightOptions
+          : (q.pairs || []).map((p) => p.right).filter(Boolean).slice().sort((a, b) => a.localeCompare(b));
         const ansObj = S.answer && typeof S.answer === "object" ? S.answer : {};
-        const opts = pairs.map((p) => p.right).filter(Boolean).slice().sort((a, b) => a.localeCompare(b));
-        return `<div class="q-match-list">${pairs.map((p, i) => `
+        return `<div class="q-match-list">${leftItems.map((leftText, i) => `
           <div class="q-match-row">
-            <div class="q-match-left"><span class="q-pair-num">${i + 1}</span><span dir="auto">${esc(p.left)}</span></div>
+            <div class="q-match-left"><span class="q-pair-num">${i + 1}</span><span dir="auto">${esc(leftText)}</span></div>
             <span class="q-pair-arrow">←</span>
             <select class="form-control q-match-select" data-st-match="${i}" ${locked ? "disabled" : ""}>
               <option value="">اختر المطابق...</option>

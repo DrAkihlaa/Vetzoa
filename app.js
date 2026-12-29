@@ -44,6 +44,8 @@ import {
   optionIndexToLetter,
   normalizeQuestion,
   cleanQuestionForStorage,
+  stripAnswerKeysFromQuestions,
+  generateClientAttemptId,
   buildBalancedMockQuestions,
   computeChapterBreakdown,
   questionPromptKey,
@@ -222,7 +224,7 @@ async function preloadOfflineContent(force = false) {
       getDocs(collection(db, "subjects")).catch(() => null),
       getDocs(collection(db, "lectures")).catch(() => null),
       getDocs(collection(db, "announcements")).catch(() => null),
-      getDocs(collection(db, "exams")).catch(() => null),
+      getDocs(isAdmin() ? collection(db, "exams") : query(collection(db, "exams"), where("isPublished", "==", true))).catch(() => null),
       getDocs(query(collection(db, "examAttempts"), where("uid", "==", state.user.uid))).catch(() => null),
       getDoc(doc(db, "appSettings", "ai")).catch(() => null)
     ]);
@@ -233,6 +235,139 @@ async function preloadOfflineContent(force = false) {
     offlineSyncState.preloading = false;
     updateOfflinePills();
   }
+}
+
+async function saveExamQuestionsSecurely(examId, fullQuestions) {
+  const cleanFull = (Array.isArray(fullQuestions) ? fullQuestions : []).map((q) => cleanQuestionForStorage(q));
+  const studentSafe = stripAnswerKeysFromQuestions(cleanFull);
+  const batch = writeBatch(db);
+  batch.update(doc(db, "exams", examId), {
+    questions: studentSafe,
+    hasSeparatedAnswerKeys: true,
+    updatedAt: serverTimestamp()
+  });
+  batch.set(doc(db, "examAnswerKeys", examId), {
+    questions: cleanFull,
+    updatedAt: serverTimestamp(),
+    updatedBy: state.user?.uid || ""
+  });
+  await batch.commit();
+}
+
+async function resolveWorkerBaseUrl(aiConfig = null) {
+  const cfg = aiConfig ? sanitizeAiConfig(aiConfig) : await loadAiConfig();
+  const rawUrl = String(cfg.groqWorkerUrl || "").trim();
+  if (!rawUrl) {
+    throw new Error("لم يتم تحديد رابط Cloudflare Worker (vetrion-api) في إعدادات الذكاء الاصطناعي");
+  }
+  const normalized = /^https?:\/\//i.test(rawUrl) ? rawUrl : `https://${rawUrl}`;
+  return {
+    cfg,
+    baseUrl: normalized.replace(/\/v1\/(chat\/completions|grade-essay|submit-attempt|grade-study-item)\/?$/i, "").replace(/\/+$/, "")
+  };
+}
+
+async function submitAttemptViaWorker({ examId, clientAttemptId, answers, selfRatings = {}, mode = "exam", bestCombo = 0, subjectName = "" }, aiConfig = null, timeoutMs = 35000) {
+  const { cfg, baseUrl } = await resolveWorkerBaseUrl(aiConfig);
+  const currentUser = auth.currentUser || state.user;
+  if (!currentUser || typeof currentUser.getIdToken !== "function") {
+    throw new Error("يجب تسجيل الدخول أولاً لتسليم الاختبار");
+  }
+  const idToken = await currentUser.getIdToken();
+  const endpoint = `${baseUrl}/v1/submit-attempt`;
+
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), timeoutMs);
+  try {
+    const res = await fetch(endpoint, {
+      method: "POST",
+      signal: ctrl.signal,
+      headers: {
+        "Authorization": `Bearer ${idToken}`,
+        "Content-Type": "application/json"
+      },
+      body: JSON.stringify({
+        examId,
+        clientAttemptId,
+        answers,
+        selfRatings,
+        mode,
+        bestCombo,
+        subjectName,
+        strictness: cfg.strictness || "balanced",
+        groqModel: cfg.groqModel || "openai/gpt-oss-120b"
+      })
+    });
+    const rawBody = await res.text().catch(() => "");
+    let data = null;
+    try { data = rawBody ? JSON.parse(rawBody) : null; } catch { /* non-JSON */ }
+    if (!res.ok || !data?.ok) {
+      throw new Error(data?.error || `Worker HTTP ${res.status}${rawBody ? `: ${rawBody.slice(0, 140)}` : ""}`);
+    }
+    return data;
+  } catch (err) {
+    if (err?.name === "AbortError") throw new Error("انتهت مهلة الاتصال بخادم التصحيح (timeout)");
+    throw err;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+async function gradeStudyItemViaWorker({ examId, questionKey, answer, selfRating = null, subjectName = "" }, aiConfig = null, timeoutMs = 20000) {
+  const { cfg, baseUrl } = await resolveWorkerBaseUrl(aiConfig);
+  const currentUser = auth.currentUser || state.user;
+  if (!currentUser || typeof currentUser.getIdToken !== "function") {
+    throw new Error("يجب تسجيل الدخول أولاً");
+  }
+  const idToken = await currentUser.getIdToken();
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), timeoutMs);
+  try {
+    const res = await fetch(`${baseUrl}/v1/grade-study-item`, {
+      method: "POST",
+      signal: ctrl.signal,
+      headers: {
+        "Authorization": `Bearer ${idToken}`,
+        "Content-Type": "application/json"
+      },
+      body: JSON.stringify({
+        examId,
+        questionKey,
+        answer,
+        selfRating,
+        subjectName,
+        strictness: cfg.strictness || "balanced",
+        groqModel: cfg.groqModel || "openai/gpt-oss-120b"
+      })
+    });
+    const rawBody = await res.text().catch(() => "");
+    let data = null;
+    try { data = rawBody ? JSON.parse(rawBody) : null; } catch { /* non-JSON */ }
+    if (!res.ok || !data?.ok) {
+      throw new Error(data?.error || `Worker HTTP ${res.status}`);
+    }
+    return data;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+function applyServerStats(nextStats, earnedXp = 0) {
+  if (!state.profile || !nextStats || typeof nextStats !== "object") return;
+  const prevLevel = Number(state.profile.stats?.level || 1);
+  const prevStreak = Number(state.profile.stats?.streak || 0);
+  state.profile = {
+    ...state.profile,
+    stats: {
+      ...(state.profile.stats || {}),
+      ...nextStats
+    }
+  };
+  if (Number(earnedXp) > 0) xpPop(Number(earnedXp));
+  const nextStreak = Number(nextStats.streak || 0);
+  if (nextStreak > prevStreak && nextStreak > 1) toast(`🔥 ستريك ${nextStreak} أيام متواصلة — كمّل!`, "success");
+  const nextLevel = Number(nextStats.level || 1);
+  if (nextLevel > prevLevel) setTimeout(() => showLevelUp(nextLevel), 700);
 }
 
 async function syncPendingEssayAttempts(manual = false) {
@@ -254,67 +389,29 @@ async function syncPendingEssayAttempts(manual = false) {
     for (const item of mine) {
       if (!navigator.onLine) break;
       try {
-        const questions = (Array.isArray(item.questionsSnapshot) ? item.questionsSnapshot : []).map((q) => normalizeQuestion(q));
-        const restoredAnswers = restoreAnswersFromMap(questions, item.answersMap);
+        const clientAttemptId = item.clientAttemptId || item.localId || generateClientAttemptId("off");
+        const answers = Array.isArray(item.answers)
+          ? item.answers
+          : Array.isArray(item.questionsSnapshot)
+            ? restoreAnswersFromMap(item.questionsSnapshot.map((q) => normalizeQuestion(q)), item.answersMap)
+            : [];
         const selfRatings = item.selfRatingsMap && typeof item.selfRatingsMap === "object" ? item.selfRatingsMap : {};
-        let aiGrades = {};
-        let aiFailed = false;
-
-        if (aiConfig.enabled !== false) {
-          try {
-            const aiRes = await gradeExamEssaysWithAi(questions, restoredAnswers, aiConfig, {
-              subjectName: item.subjectLabel || "",
-              examTitle: item.examTitle || ""
-            });
-            aiGrades = aiRes.grades || {};
-          } catch (err) {
-            aiFailed = true;
-            console.warn("Deferred AI grading failed during sync:", err);
-          }
-        } else {
-          aiFailed = true;
+        const res = await submitAttemptViaWorker({
+          examId: item.examId || "",
+          clientAttemptId,
+          answers,
+          selfRatings,
+          mode: item.mode === "study" ? "study" : "exam",
+          bestCombo: Number(item.bestCombo || 0),
+          subjectName: item.subjectLabel || ""
+        }, aiConfig);
+        if (res.stats && !res.duplicate) {
+          applyServerStats(res.stats, Number(res.earnedXp || 0));
         }
-
-        // Keep item queued if AI failed and user hasn't reviewed it yet — unless manual retry isn't fixing it
-        // We still upload with a clear flag if AI is disabled; if network/AI transient error, retry next time.
-        if (aiFailed && aiConfig.enabled !== false) {
-          continue;
-        }
-
-        const evalRes = evaluateExamAttempt(questions, restoredAnswers, selfRatings, aiGrades);
-        const maxXp = item.maxXp !== undefined && item.maxXp !== null ? Math.max(0, Number(item.maxXp)) : 80;
-        const earnedXp = maxXp > 0 ? Math.max(Math.min(10, maxXp), Math.round((evalRes.percentage / 100) * maxXp)) : 0;
-
-        const attemptPayload = {
-          uid: state.user.uid,
-          userName: item.userName || state.profile?.fullName || "",
-          ...buildExamAttemptPayload({
-            exam: {
-              id: item.examId || "",
-              subjectId: item.subjectId || "",
-              examType: item.examType || "quiz",
-              durationMinutes: item.durationMinutes || 0
-            },
-            examTitle: item.examTitle || "اختبار",
-            questions,
-            answers: restoredAnswers,
-            selfRatings,
-            aiGrades,
-            evalRes,
-            earnedXp
-          }),
-          syncedFromOffline: true,
-          aiPending: false,
-          createdAt: serverTimestamp()
-        };
-
-        const attemptRef = doc(collection(db, "examAttempts"));
-        await setDoc(attemptRef, attemptPayload);
-        await awardXp(earnedXp, `اختبار: ${item.examTitle || "اختبار"} (${evalRes.percentage}%)`);
         remainingIds.delete(item.localId);
         syncedCount += 1;
       } catch (err) {
-        console.warn("Failed to sync queued offline essay attempt:", err);
+        console.warn("[VETRION AI] Failed to sync queued offline attempt via Worker:", err?.message || err);
       }
     }
 
@@ -322,13 +419,13 @@ async function syncPendingEssayAttempts(manual = false) {
     savePendingEssayQueue(nextQueue);
 
     if (syncedCount > 0) {
-      toast(`تمت مزامنة وتصحيح ${syncedCount} محاولة مقالية معلقة بنجاح!`, "success");
+      toast(`تمت مزامنة والتحقق من ${syncedCount} محاولة معلقة بنجاح!`, "success");
       const hash = window.location.hash;
       if (hash === "#/exams" || hash === "#/exams/history") {
         renderRoute();
       }
     } else if (manual && mine.length > 0) {
-      toast("تعذر تصحيح المحاولة المعلقة حالياً — سنعيد المحاولة تلقائياً لاحقاً.", "warning");
+      toast("تعذر مزامنة المحاولة المعلقة حالياً — سنعيد المحاولة تلقائياً لاحقاً.", "warning");
     }
   } finally {
     offlineSyncState.syncingQueue = false;
@@ -1106,45 +1203,10 @@ async function logAudit(action, targetType, targetId, metadata = {}) {
 }
 
 async function awardXp(points, activityTitle = null) {
+  // Phase 2 security: XP, level, and streak are computed & persisted exclusively
+  // server-side by the Cloudflare Worker (vetrion-api). Never write stats directly from the browser.
   if (!state.user || !state.profile) return;
-  const currentXp = Number(state.profile.stats?.xp || 0);
-  const nextXp = Math.max(0, currentXp + points);
-  const nextLevel = Math.floor(nextXp / 200) + 1;
-  const updates = {
-    "stats.xp": nextXp,
-    "stats.level": nextLevel,
-    "stats.lastActivityAt": serverTimestamp(),
-    updatedAt: serverTimestamp()
-  };
-  if (activityTitle) updates["stats.lastLectureTitle"] = activityTitle;
-
-  const prevLevel = Number(state.profile.stats?.level || 1);
-  const streakUp = computeStreakUpdate(state.profile.stats);
-  if (streakUp) {
-    updates["stats.streak"] = streakUp.streak;
-    updates["stats.streakLastDay"] = streakUp.streakLastDay;
-    updates["stats.bestStreak"] = streakUp.bestStreak;
-    updates["stats.activeDays"] = streakUp.activeDays;
-  }
-
-  state.profile = {
-    ...state.profile,
-    stats: {
-      ...(state.profile.stats || {}),
-      xp: nextXp,
-      level: nextLevel,
-      ...(streakUp || {}),
-      ...(activityTitle ? { lastLectureTitle: activityTitle } : {})
-    }
-  };
-  const writePromise = updateDoc(doc(db, "users", state.user.uid), updates).catch(() => null);
-  if (offlineSyncState.online) {
-    await writePromise;
-  }
-
   if (points > 0) xpPop(points);
-  if (streakUp && streakUp.streak > 1) toast(`🔥 ستريك ${streakUp.streak} أيام متواصلة — كمّل!`, "success");
-  if (nextLevel > prevLevel) setTimeout(() => showLevelUp(nextLevel), 700);
 }
 
 /* =========================================================
@@ -1895,7 +1957,7 @@ async function renderStudentDash(container) {
     getDocs(collection(db, "subjects")).catch(() => ({ docs: [] })),
     getDocs(collection(db, "lectures")).catch(() => ({ docs: [] })),
     getDocs(collection(db, "announcements")).catch(() => ({ docs: [] })),
-    getDocs(collection(db, "exams")).catch(() => ({ docs: [] }))
+    getDocs(isAdmin() ? collection(db, "exams") : query(collection(db, "exams"), where("isPublished", "==", true))).catch(() => ({ docs: [] }))
   ]);
 
   const years = sortByOrder(yearsSnap.docs.map((d) => ({ id: d.id, ...d.data() })));
@@ -2324,7 +2386,7 @@ async function renderCourses(container, filterMode = "my") {
   const [subjSnap, lecsSnap, examsSnap] = await Promise.all([
     getDocs(collection(db, "subjects")).catch(() => ({ docs: [] })),
     getDocs(collection(db, "lectures")).catch(() => ({ docs: [] })),
-    getDocs(collection(db, "exams")).catch(() => ({ docs: [] }))
+    getDocs(isAdmin() ? collection(db, "exams") : query(collection(db, "exams"), where("isPublished", "==", true))).catch(() => ({ docs: [] }))
   ]);
 
   const subjects = sortByOrder(subjSnap.docs.map((d) => ({ id: d.id, ...d.data() })).filter((s) => s.isActive !== false));
@@ -2393,55 +2455,68 @@ async function renderCourses(container, filterMode = "my") {
   container.querySelector("#f-all")?.addEventListener("click", () => renderCourses(container, "all"));
 }
 
+async function completeLectureViaWorker(lectureId, action = "complete", timeoutMs = 20000) {
+  const { baseUrl } = await resolveWorkerBaseUrl();
+  const currentUser = auth.currentUser || state.user;
+  if (!currentUser || typeof currentUser.getIdToken !== "function") {
+    throw new Error("يجب تسجيل الدخول أولاً");
+  }
+  const idToken = await currentUser.getIdToken();
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), timeoutMs);
+  try {
+    const res = await fetch(`${baseUrl}/v1/complete-lecture`, {
+      method: "POST",
+      signal: ctrl.signal,
+      headers: {
+        "Authorization": `Bearer ${idToken}`,
+        "Content-Type": "application/json"
+      },
+      body: JSON.stringify({ lectureId, action })
+    });
+    const rawBody = await res.text().catch(() => "");
+    let data = null;
+    try { data = rawBody ? JSON.parse(rawBody) : null; } catch { /* non-JSON */ }
+    if (!res.ok || !data?.ok) {
+      throw new Error(data?.error || `Worker HTTP ${res.status}`);
+    }
+    return data;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 async function toggleLectureComplete(lecture) {
   if (!state.user || !state.profile) return;
   const currentIds = Array.isArray(state.profile.completedLectureIds) ? [...state.profile.completedLectureIds] : [];
   const exists = currentIds.includes(lecture.id);
-  const nextIds = exists ? currentIds.filter((id) => id !== lecture.id) : [...currentIds, lecture.id];
-  const currentXp = Number(state.profile.stats?.xp || 0);
-  const nextXp = Math.max(0, exists ? currentXp - 50 : currentXp + 50);
-  const nextLevel = Math.floor(nextXp / 200) + 1;
-  const lecTitle = pick(lecture, "title");
+  const action = exists ? "unmark" : "complete";
 
-  const prevLevel = Number(state.profile.stats?.level || 1);
-  const streakUp = exists ? null : computeStreakUpdate(state.profile.stats);
-
-  state.profile = {
-    ...state.profile,
-    completedLectureIds: nextIds,
-    stats: {
-      ...(state.profile.stats || {}),
-      completedLectures: nextIds.length,
-      xp: nextXp,
-      level: nextLevel,
-      lastLectureTitle: lecTitle,
-      ...(streakUp || {})
-    }
-  };
-
-  const lectureUpdates = {
-    completedLectureIds: nextIds,
-    "stats.completedLectures": nextIds.length,
-    "stats.xp": nextXp,
-    "stats.level": nextLevel,
-    "stats.lastActivityAt": serverTimestamp(),
-    "stats.lastLectureTitle": lecTitle,
-    updatedAt: serverTimestamp()
-  };
-  if (streakUp) {
-    lectureUpdates["stats.streak"] = streakUp.streak;
-    lectureUpdates["stats.streakLastDay"] = streakUp.streakLastDay;
-    lectureUpdates["stats.bestStreak"] = streakUp.bestStreak;
-    lectureUpdates["stats.activeDays"] = streakUp.activeDays;
+  if (!offlineSyncState.online) {
+    toast("تحديث إكمال المحاضرة ومكافأة XP يتطلب اتصالاً بالإنترنت.", "warning");
+    return;
   }
-  await updateDoc(doc(db, "users", state.user.uid), lectureUpdates);
 
-  toast(exists ? t("lectureUnmarkedToast") : t("lectureCompletedToast"), exists ? "info" : "success");
-  if (!exists) {
-    xpPop(50);
-    launchConfetti(70, 1900);
-    if (streakUp && streakUp.streak > 1) setTimeout(() => toast(`🔥 ستريك ${streakUp.streak} أيام متواصلة — كمّل!`, "success"), 500);
-    if (nextLevel > prevLevel) setTimeout(() => showLevelUp(nextLevel), 900);
+  try {
+    const res = await completeLectureViaWorker(lecture.id, action);
+    state.profile = {
+      ...state.profile,
+      completedLectureIds: Array.isArray(res.completedLectureIds) ? res.completedLectureIds : currentIds
+    };
+    if (res.stats) {
+      applyServerStats(res.stats, Number(res.earnedXp || 0));
+    }
+    if (action === "unmark") {
+      toast(t("lectureUnmarkedToast"), "info");
+    } else if (res.alreadyAwarded) {
+      toast("تم تحديد المحاضرة كمكتملة (مكافأة XP سبق صرفها لهذه المحاولة).", "info");
+    } else {
+      toast(t("lectureCompletedToast"), "success");
+      launchConfetti(70, 1900);
+    }
+  } catch (err) {
+    console.error("[VETRION SEC] completeLectureViaWorker failed:", err?.message || err);
+    toast(`تعذر تحديث حالة المحاضرة: ${String(err?.message || err).slice(0, 160)}`, "error");
   }
 }
 
@@ -2449,7 +2524,7 @@ async function renderSubjectDetail(container, subjectId) {
   const [subSnap, lecsSnap, examsSnap] = await Promise.all([
     getDoc(doc(db, "subjects", subjectId)).catch(() => null),
     getDocs(query(collection(db, "lectures"), where("subjectId", "==", subjectId))).catch(() => ({ docs: [] })),
-    getDocs(query(collection(db, "exams"), where("subjectId", "==", subjectId))).catch(() => ({ docs: [] }))
+    getDocs(isAdmin() ? query(collection(db, "exams"), where("subjectId", "==", subjectId)) : query(collection(db, "exams"), where("subjectId", "==", subjectId), where("isPublished", "==", true))).catch(() => ({ docs: [] }))
   ]);
 
   if (!subSnap || !subSnap.exists()) {
@@ -2614,22 +2689,76 @@ async function renderSubjectDetail(container, subjectId) {
 /* =========================================================
    13. Interactive Exams, AI Essay Grader & Keyboard Runner
    ========================================================= */
+function sanitizeAiConfig(raw) {
+  const cfg = { ...DEFAULT_AI_CONFIG, ...(raw || {}) };
+  // Phase 1 security: never keep or expose groqKey in client memory/storage
+  delete cfg.groqKey;
+  if (typeof cfg.groqWorkerUrl === "string") cfg.groqWorkerUrl = cfg.groqWorkerUrl.trim();
+  if (typeof cfg.customEndpoint === "string") cfg.customEndpoint = cfg.customEndpoint.trim();
+  // Ensure provider always defaults to groq if missing/empty
+  if (!cfg.provider) cfg.provider = "groq";
+  return cfg;
+}
+
+function getSafeUrlHost(urlStr) {
+  try { return new URL(urlStr).host; } catch { return urlStr ? "(invalid-url)" : "(empty)"; }
+}
+
 async function loadAiConfig() {
+  let fsData = null;
+  let localData = null;
+  let source = "default";
+
   try {
     const snap = await getDoc(doc(db, "appSettings", "ai"));
     if (snap.exists()) {
-      return { ...DEFAULT_AI_CONFIG, ...snap.data() };
+      fsData = snap.data() || {};
+      source = "firestore";
     }
-  } catch {
-    // Fallback to local cache or default config when Firestore doc/rules aren't deployed yet
+  } catch (err) {
+    console.warn("[VETRION AI] loadAiConfig firestore read failed:", err?.code || err?.message || err);
   }
+
   try {
     const localRaw = localStorage.getItem("akhilla_ai_cfg");
     if (localRaw) {
-      return { ...DEFAULT_AI_CONFIG, ...JSON.parse(localRaw) };
+      localData = JSON.parse(localRaw);
+      if (!fsData) source = "localStorage";
     }
-  } catch {}
-  return { ...DEFAULT_AI_CONFIG };
+  } catch (err) {
+    console.warn("[VETRION AI] loadAiConfig localStorage read failed:", err?.message || err);
+  }
+
+  // Merge safely so an empty/missing groqWorkerUrl in Firestore does NOT shadow a valid local URL.
+  const merged = {
+    ...(localData || {}),
+    ...(fsData || {})
+  };
+  if (fsData && localData && fsData !== localData) source = "firestore+localStorage";
+
+  const resolvedWorkerUrl = String(
+    fsData?.groqWorkerUrl ||
+    localData?.groqWorkerUrl ||
+    ""
+  ).trim();
+
+  if (resolvedWorkerUrl) {
+    merged.groqWorkerUrl = resolvedWorkerUrl;
+  } else if (merged.customEndpoint && /workers\.dev/i.test(merged.customEndpoint)) {
+    // Recover if the admin previously saved the vetrion-api Worker URL in customEndpoint
+    merged.groqWorkerUrl = merged.customEndpoint.replace(/\/v1\/chat\/completions\/?$/i, "").trim();
+  }
+
+  const cfg = sanitizeAiConfig(merged);
+  console.info("[VETRION AI] loadAiConfig:", {
+    source,
+    enabled: cfg.enabled !== false,
+    provider: cfg.provider,
+    groqModel: cfg.groqModel,
+    hasWorkerUrl: Boolean(cfg.groqWorkerUrl),
+    workerHost: getSafeUrlHost(cfg.groqWorkerUrl)
+  });
+  return cfg;
 }
 
 async function callSingleAiProvider(providerName, promptText, cfg, signal) {
@@ -2693,39 +2822,7 @@ async function callSingleAiProvider(providerName, promptText, cfg, signal) {
   }
 
   if (providerName === "groq") {
-    if (!cfg.groqKey) throw new Error("لم يتم إدخال مفتاح Groq API Key في إعدادات الذكاء الاصطناعي");
-    const RETIRED_GROQ = ["llama-3.3-70b-versatile", "llama-3.1-8b-instant"];
-    const savedGroq = RETIRED_GROQ.includes(cfg.groqModel) ? "" : cfg.groqModel;
-    const groqCandidates = [...new Set([savedGroq || "openai/gpt-oss-120b", "openai/gpt-oss-120b", "openai/gpt-oss-20b"])];
-    let lastGroqErr = null;
-    for (const modelName of groqCandidates) {
-      const res = await fetch("https://api.groq.com/openai/v1/chat/completions", {
-        method: "POST",
-        signal,
-        headers: {
-          "Authorization": `Bearer ${cfg.groqKey}`,
-          "Content-Type": "application/json"
-        },
-        body: JSON.stringify({
-          model: modelName,
-          temperature: 0.2,
-          response_format: { type: "json_object" },
-          messages: [
-            { role: "system", content: "You are a precise academic exam grader. Always respond with valid JSON only." },
-            { role: "user", content: promptText }
-          ]
-        })
-      });
-      if (res.ok) {
-        const data = await res.json();
-        return { rawText: data?.choices?.[0]?.message?.content || "", modelUsed: `Groq/${modelName}` };
-      }
-      const errTxt = await res.text().catch(() => "");
-      lastGroqErr = new Error(`Groq HTTP ${res.status}: ${errTxt.slice(0, 140)}`);
-      if (res.status === 404 || res.status === 429) continue;
-      throw lastGroqErr;
-    }
-    throw lastGroqErr || new Error("Groq failed");
+    throw new Error("يتم استدعاء Groq عبر Cloudflare Worker (vetrion-api) فقط وليس مباشرة من المتصفح");
   }
 
   if (providerName === "openrouter") {
@@ -2817,12 +2914,8 @@ async function callAiProvider(promptText, aiConfig, timeoutMs = 28000) {
   const ctrl = new AbortController();
   const timer = setTimeout(() => ctrl.abort(), timeoutMs);
 
-  // Build resilient fallback order: chosen provider first, then any other configured provider with a key
+  // Never silently fall back to Gemini or any other external provider.
   const chain = [cfg.provider];
-  if (cfg.groqKey && !chain.includes("groq")) chain.push("groq");
-  if (cfg.geminiKey && !chain.includes("gemini_studio")) chain.push("gemini_studio");
-  if (cfg.openrouterKey && !chain.includes("openrouter")) chain.push("openrouter");
-  if (cfg.customEndpoint && !chain.includes("custom")) chain.push("custom");
 
   try {
     let firstErr = null;
@@ -2871,6 +2964,155 @@ function formatModelAnswerForAi(q) {
   return q.answer || "";
 }
 
+async function callGroqViaWorker(itemsToGrade, aiConfig, { subjectName = "", examTitle = "" } = {}, timeoutMs = 28000) {
+  const cfg = sanitizeAiConfig(aiConfig);
+  const rawUrl = String(cfg.groqWorkerUrl || "").trim();
+  console.info("[VETRION AI] callGroqViaWorker start:", {
+    itemsCount: Array.isArray(itemsToGrade) ? itemsToGrade.length : 0,
+    hasWorkerUrl: Boolean(rawUrl),
+    workerHost: getSafeUrlHost(rawUrl),
+    groqModel: cfg.groqModel || "openai/gpt-oss-120b"
+  });
+
+  if (!rawUrl) {
+    throw new Error("لم يتم تحديد رابط Cloudflare Worker (vetrion-api) في إعدادات الذكاء الاصطناعي");
+  }
+  const normalizedBase = /^https?:\/\//i.test(rawUrl) ? rawUrl : `https://${rawUrl}`;
+  const cleanBase = normalizedBase.replace(/\/v1\/chat\/completions\/?$/i, "").replace(/\/+$/, "");
+  const endpoint = cleanBase.endsWith("/v1/grade-essay")
+    ? cleanBase
+    : `${cleanBase}/v1/grade-essay`;
+
+  const currentUser = auth.currentUser || state.user;
+  console.info("[VETRION AI] auth check:", {
+    hasCurrentUser: Boolean(currentUser),
+    hasGetIdToken: typeof currentUser?.getIdToken === "function"
+  });
+  if (!currentUser || typeof currentUser.getIdToken !== "function") {
+    throw new Error("يجب تسجيل الدخول أولاً لإرسال طلب التصحيح");
+  }
+
+  let idToken = "";
+  try {
+    idToken = await currentUser.getIdToken();
+  } catch (tokErr) {
+    console.error("[VETRION AI] getIdToken failed:", tokErr?.code || tokErr?.message || tokErr);
+    throw new Error(`تعذر الحصول على رمز التحقق للمستخدم: ${tokErr?.code || tokErr?.message || "unknown"}`);
+  }
+  console.info("[VETRION AI] token ready:", { hasIdToken: Boolean(idToken), endpoint });
+
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), timeoutMs);
+  try {
+    const res = await fetch(endpoint, {
+      method: "POST",
+      signal: ctrl.signal,
+      headers: {
+        "Authorization": `Bearer ${idToken}`,
+        "Content-Type": "application/json"
+      },
+      body: JSON.stringify({
+        items: itemsToGrade,
+        strictness: cfg.strictness || "balanced",
+        subjectName,
+        examTitle,
+        groqModel: cfg.groqModel || "openai/gpt-oss-120b"
+      })
+    });
+    const rawBody = await res.text().catch(() => "");
+    let data = null;
+    try { data = rawBody ? JSON.parse(rawBody) : null; } catch { /* non-JSON */ }
+    console.info("[VETRION AI] worker response:", {
+      status: res.status,
+      ok: res.ok,
+      bodyOk: Boolean(data?.ok),
+      modelUsed: data?.modelUsed || null,
+      gradesCount: data?.grades ? Object.keys(data.grades).length : 0
+    });
+    if (!res.ok || !data?.ok) {
+      throw new Error(data?.error || `Worker HTTP ${res.status}${rawBody ? `: ${rawBody.slice(0, 120)}` : ""}`);
+    }
+    return {
+      grades: data.grades || {},
+      modelUsed: data.modelUsed || `Groq/${cfg.groqModel || "openai/gpt-oss-120b"}`,
+      skipped: Boolean(data.skipped)
+    };
+  } catch (err) {
+    if (err?.name === "AbortError") {
+      throw new Error("انتهت مهلة الاتصال بخادم التصحيح (timeout)");
+    }
+    console.error("[VETRION AI] stage=callGroqViaWorker catch:", {
+      name: err?.name || "Error",
+      message: err?.message || String(err),
+      stack: err?.stack || ""
+    });
+    throw err;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+function stripUndefinedDeep(val) {
+  if (val === undefined) return null;
+  if (val === null || typeof val !== "object") return val;
+  // Preserve Firestore FieldValue sentinels (like serverTimestamp()) and Date instances
+  if (val instanceof Date || typeof val.toDate === "function" || val._methodName) return val;
+  if (Array.isArray(val)) return val.map((item) => stripUndefinedDeep(item));
+  const out = {};
+  for (const [k, v] of Object.entries(val)) {
+    if (v !== undefined) out[k] = stripUndefinedDeep(v);
+  }
+  return out;
+}
+
+function reconcileAiGradesWithItems(rawGrades, itemsToGrade, modelUsed) {
+  const src = rawGrades && typeof rawGrades === "object" ? rawGrades : {};
+  const expectedKeys = itemsToGrade.map((it) => String(it.key));
+  const returnedKeys = Object.keys(src);
+  const reconciled = {};
+
+  expectedKeys.forEach((expKey, idx) => {
+    let entry = src[expKey];
+    // Safe fallback if model returned a slightly different key (e.g. "1" instead of "0" when counts match)
+    if (!entry && returnedKeys.length === expectedKeys.length && returnedKeys[idx] !== undefined) {
+      entry = src[returnedKeys[idx]];
+    }
+    if (!entry || typeof entry !== "object") return;
+
+    const item = itemsToGrade[idx] || {};
+    const maxPts = Math.max(0.5, Number(item.maxPoints || entry.maxPoints || 1));
+    let earnedPoints = Number.isFinite(Number(entry.earnedPoints))
+      ? Math.min(maxPts, Math.max(0, Math.round(Number(entry.earnedPoints) * 2) / 2))
+      : null;
+    const rawRatio = Number(entry.ratio ?? entry.scoreRatio ?? entry.score ?? 0);
+    const safeRatio = Number.isFinite(rawRatio) ? Math.min(1, Math.max(0, rawRatio)) : 0;
+    if (earnedPoints === null) {
+      earnedPoints = Math.min(maxPts, Math.max(0, Math.round(maxPts * safeRatio * 2) / 2));
+    }
+    const finalRatio = maxPts > 0 ? Math.min(1, Math.max(0, Math.round((earnedPoints / maxPts) * 100) / 100)) : 0;
+    const verdict = finalRatio >= 0.75 ? "correct" : earnedPoints > 0 ? "partial" : "wrong";
+
+    reconciled[expKey] = {
+      earnedPoints,
+      maxPoints: maxPts,
+      ratio: finalRatio,
+      verdict,
+      feedbackAr: String(entry.feedbackAr || entry.feedback || "").trim(),
+      matchedPoints: Array.isArray(entry.matchedPoints) ? entry.matchedPoints.map((x) => String(x || "").trim()).filter(Boolean).slice(0, 6) : [],
+      missingPoints: Array.isArray(entry.missingPoints) ? entry.missingPoints.map((x) => String(x || "").trim()).filter(Boolean).slice(0, 6) : [],
+      gradedByAi: true,
+      model: String(entry.model || modelUsed || "")
+    };
+  });
+
+  console.info("[VETRION AI] reconcileAiGrades:", {
+    expectedKeys,
+    returnedKeys,
+    matchedKeys: Object.keys(reconciled)
+  });
+  return reconciled;
+}
+
 async function gradeExamEssaysWithAi(questions, answers, aiConfig, { subjectName = "", examTitle = "" } = {}) {
   const itemsToGrade = [];
   const pushCandidate = (q, ans, key, passageContext = "") => {
@@ -2896,17 +3138,25 @@ async function gradeExamEssaysWithAi(questions, answers, aiConfig, { subjectName
     }
   });
 
+  console.info("[VETRION AI] gradeExamEssaysWithAi:", {
+    examTitle,
+    totalQuestions: Array.isArray(questions) ? questions.length : 0,
+    itemsToGradeCount: itemsToGrade.length,
+    itemKeys: itemsToGrade.map((it) => it.key)
+  });
+
   if (itemsToGrade.length === 0) return { grades: {}, modelUsed: "", skipped: true };
 
-  const promptText = buildEssayGradingPrompt(itemsToGrade, {
-    strictness: aiConfig?.strictness || "balanced",
-    subjectName,
-    examTitle
-  });
-  const { rawText, modelUsed } = await callAiProvider(promptText, aiConfig);
-  const grades = parseAiGradingResponse(rawText, itemsToGrade);
-  Object.values(grades).forEach((g) => { g.model = modelUsed; });
-  return { grades, modelUsed, skipped: false };
+  const cfg = sanitizeAiConfig(aiConfig);
+  // VETRION essay grading uses Groq via Cloudflare Worker (vetrion-api) exclusively.
+  // Do NOT fall back to Gemini or any other provider on error.
+  const workerRes = await callGroqViaWorker(itemsToGrade, cfg, { subjectName, examTitle });
+  const grades = reconcileAiGradesWithItems(workerRes.grades, itemsToGrade, workerRes.modelUsed);
+  return {
+    grades,
+    modelUsed: workerRes.modelUsed,
+    skipped: Boolean(workerRes.skipped)
+  };
 }
 
 function openAiSettingsModal() {
@@ -2974,18 +3224,18 @@ function openAiSettingsModal() {
           <div id="ai-box-groq" class="card mb-4 hidden" style="background:var(--bg-canvas);padding:var(--space-4);">
             <div class="grid grid-cols-2">
               <div class="form-group" style="margin-bottom:0;">
-                <label class="form-label">نموذج Groq المجاني</label>
+                <label class="form-label">نموذج Groq (يعمل عبر Worker)</label>
                 <select id="ai-groq-model" class="form-control">
                   <option value="openai/gpt-oss-120b" ${cfg.groqModel === "openai/gpt-oss-120b" ? "selected" : ""}>openai/gpt-oss-120b (الأقوى — موصى به)</option>
                   <option value="openai/gpt-oss-20b" ${cfg.groqModel === "openai/gpt-oss-20b" ? "selected" : ""}>openai/gpt-oss-20b (أسرع)</option>
                 </select>
               </div>
               <div class="form-group" style="margin-bottom:0;">
-                <label class="form-label">مفتاح Groq API Key (مجاني)</label>
-                <input id="ai-groq-key" type="password" class="form-control mono text-xs" value="${esc(cfg.groqKey || "")}" placeholder="gsk_..." />
+                <label class="form-label">رابط Cloudflare Worker (vetrion-api)</label>
+                <input id="ai-groq-worker-url" type="url" class="form-control mono text-xs" value="${esc(cfg.groqWorkerUrl || "")}" placeholder="https://vetrion-api.<your-subdomain>.workers.dev" />
               </div>
             </div>
-            <span class="form-hint mt-2">احصل على مفتاح مجاني من <a href="https://console.groq.com/keys" target="_blank" rel="noopener" style="color:var(--primary-light);text-decoration:underline;">console.groq.com/keys</a> بدون بطاقة بنكية — يعمل مباشرة من المتصفح.</span>
+            <span class="form-hint mt-2">🔒 لأمان المنصة، لا يُخزَّن مفتاح <code>GROQ_API_KEY</code> في المتصفح أو Firestore أو <code>localStorage</code>؛ بل يُحفظ كـ <strong>Secret</strong> داخل Cloudflare Worker (<code>vetrion-api</code>) فقط.</span>
           </div>
 
           <div id="ai-box-firebase" class="card mb-4" style="background:var(--bg-canvas);padding:var(--space-4);">
@@ -3064,7 +3314,7 @@ function openAiSettingsModal() {
           : document.getElementById("ai-fb-model").value,
         geminiKey: document.getElementById("ai-gs-key").value.trim(),
         groqModel: document.getElementById("ai-groq-model").value,
-        groqKey: document.getElementById("ai-groq-key").value.trim(),
+        groqWorkerUrl: document.getElementById("ai-groq-worker-url").value.trim(),
         appCheckSiteKey: document.getElementById("ai-fb-appcheck").value.trim(),
         openrouterModel: document.getElementById("ai-or-model").value.trim() || "meta-llama/llama-3.3-70b-instruct:free",
         openrouterKey: document.getElementById("ai-or-key").value.trim(),
@@ -3083,16 +3333,26 @@ function openAiSettingsModal() {
         box.textContent = "جاري إرسال سؤال تجريبي لنموذج الذكاء الاصطناعي...";
         const t0 = performance.now();
         try {
-          const samplePrompt = buildEssayGradingPrompt([{
+          const sampleItem = [{
             key: "test",
             question: "Why does the urinary bladder have transitional epithelium?",
             modelAnswer: "Because it allows the bladder to stretch without tearing and prevents urine leakage.",
             keywords: ["stretch", "leakage"],
             studentAnswer: "It helps the bladder expand when full and stops urine from leaking out.",
             maxPoints: 2
-          }], { strictness: tempCfg.strictness });
-          const { rawText, modelUsed } = await callAiProvider(samplePrompt, tempCfg, 18000);
-          const parsed = parseAiGradingResponse(rawText, [{ key: "test" }]);
+          }];
+          let parsed;
+          let modelUsed;
+          if (tempCfg.provider === "groq") {
+            const workerRes = await callGroqViaWorker(sampleItem, tempCfg, {}, 18000);
+            parsed = workerRes.grades || {};
+            modelUsed = workerRes.modelUsed;
+          } else {
+            const samplePrompt = buildEssayGradingPrompt(sampleItem, { strictness: tempCfg.strictness });
+            const res = await callAiProvider(samplePrompt, tempCfg, 18000);
+            parsed = parseAiGradingResponse(res.rawText, [{ key: "test" }]);
+            modelUsed = res.modelUsed;
+          }
           const dt = ((performance.now() - t0) / 1000).toFixed(1);
           box.className = "alert alert-success text-xs mb-4";
           box.innerHTML = `<strong>✓ نجح الاتصال! (${esc(modelUsed)} في ${dt} ثانية)</strong><br/>النتيجة التجريبية: ${Math.round((parsed.test?.ratio || 0) * 100)}% — ${esc(parsed.test?.feedbackAr || "")}`;
@@ -3145,6 +3405,7 @@ function renderReviewItemCard(res, labelNum, { legacyNoAnswers = false } = {}) {
     correct: { cls: "badge-success", border: "rgba(34,197,94,0.4)", label: t("correctAnswer") },
     partial: { cls: "badge-warning", border: "rgba(251,191,36,0.45)", label: t("partialAnswer") },
     wrong: { cls: "badge-danger", border: "rgba(251,113,133,0.4)", label: t("wrongAnswer") },
+    pending_review: { cls: "badge-warning", border: "rgba(251,191,36,0.45)", label: "بانتظار مراجعة (لا يُحتسب للـ XP)" },
     unanswered: { cls: "badge-danger", border: "rgba(251,113,133,0.4)", label: t("unanswered") }
   };
   const st = legacyNoAnswers
@@ -3586,7 +3847,7 @@ async function renderExamAttemptReview(container, attemptId) {
 async function renderExamsList(container, selectedSubjectId = "all", activeTab = "exams") {
   const [subjSnap, examsSnap, attemptsSnap] = await Promise.all([
     getDocs(collection(db, "subjects")).catch(() => ({ docs: [] })),
-    getDocs(collection(db, "exams")).catch(() => ({ docs: [] })),
+    getDocs(isAdmin() ? collection(db, "exams") : query(collection(db, "exams"), where("isPublished", "==", true))).catch(() => ({ docs: [] })),
     getDocs(query(collection(db, "examAttempts"), where("uid", "==", state.user.uid))).catch(() => ({ docs: [] }))
   ]);
 
@@ -3910,14 +4171,18 @@ async function renderExamRunner(container, examId) {
         </div>`;
     }
     if (q.type === "match") {
-      const pairs = Array.isArray(q.pairs) ? q.pairs : [];
+      const leftItems = Array.isArray(q.leftItems) && q.leftItems.length > 0
+        ? q.leftItems
+        : (Array.isArray(q.pairs) ? q.pairs.map((p) => p.left) : []);
+      const rightOptions = Array.isArray(q.rightOptions) && q.rightOptions.length > 0
+        ? q.rightOptions
+        : (Array.isArray(q.pairs) ? q.pairs.map((p) => p.right).filter(Boolean).slice().sort((a, b) => a.localeCompare(b)) : []);
       const ansObj = ans && typeof ans === "object" && !Array.isArray(ans) ? ans : {};
-      const rightOptions = pairs.map((p) => p.right).filter(Boolean).slice().sort((a, b) => a.localeCompare(b));
       return `
         <div class="q-match-list" data-match-wrap="${qIdx}" ${subAttr}>
-          ${pairs.map((p, i) => `
+          ${leftItems.map((leftText, i) => `
             <div class="q-match-row">
-              <div class="q-match-left"><span class="q-pair-num">${i + 1}</span><span dir="auto">${esc(p.left)}</span></div>
+              <div class="q-match-left"><span class="q-pair-num">${i + 1}</span><span dir="auto">${esc(leftText)}</span></div>
               <span class="q-pair-arrow">←</span>
               <select class="form-control q-match-select" data-match-sel="${i}" ${qAttr} ${subAttr}>
                 <option value="">اختر المطابق...</option>
@@ -4062,65 +4327,115 @@ async function renderExamRunner(container, examId) {
   }
 
   async function finalizeAndSaveExam() {
-    const finalEval = evaluateExamAttempt(questions, answers, selfRatings, aiGrades);
-    const maxXp = exam.xpReward !== undefined && exam.xpReward !== null ? Math.max(0, Number(exam.xpReward)) : 80;
-    const earnedXp = maxXp > 0 ? Math.max(Math.min(10, maxXp), Math.round((finalEval.percentage / 100) * maxXp)) : 0;
     const examTitle = pick(exam, "title");
+    const clientAttemptId = generateClientAttemptId("att");
 
-    const attemptPayload = {
-      uid: state.user.uid,
-      userName: state.profile?.fullName || "",
-      ...buildExamAttemptPayload({
-        exam,
+    // Offline: do NOT calculate/save unverified score or XP locally.
+    // Queue raw answers only and verify/grade on the Worker once back online.
+    if (!offlineSyncState.online) {
+      enqueuePendingEssayAttempt({
+        localId: clientAttemptId,
+        clientAttemptId,
+        uid: state.user.uid,
+        userName: state.profile?.fullName || "",
+        examId: exam.id || "",
+        subjectId: exam.subjectId || "",
+        subjectLabel,
+        examType: exam.examType || "quiz",
+        durationMinutes: exam.durationMinutes || 0,
         examTitle,
-        questions,
+        mode: "exam",
         answers,
-        selfRatings,
-        aiGrades,
-        evalRes: finalEval,
-        earnedXp
-      }),
-      createdAt: serverTimestamp()
-    };
-
-    let savedOk = true;
-    try {
-      const attemptRef = doc(collection(db, "examAttempts"));
-      const writePromise = setDoc(attemptRef, attemptPayload);
+        selfRatingsMap: selfRatings || {},
+        createdAtIso: new Date().toISOString()
+      });
       clearExamDraft(draftUid, exam.id);
-      if (container.isConnected) {
-        window.history.replaceState(null, "", `#/exams/review/${encodeURIComponent(attemptRef.id)}`);
-      }
-      if (offlineSyncState.online) {
-        await writePromise;
-      } else {
-        // Offline: Firestore queues the write locally and syncs automatically when back online.
-        writePromise.catch((e) => console.warn("Offline queued exam write error:", e));
-      }
-    } catch (err) {
-      savedOk = false;
-      toast(`تعذر حفظ المحاولة في السجل: ${mapError(err)}`, "warning");
+      toast("أنت أوفلاين — تم حفظ إجاباتك وسيتم التحقق والتصحيح وحساب XP تلقائياً عند عودة الإنترنت.", "warning");
+      container.innerHTML = `
+        <div class="pending-sync-banner">
+          <div>
+            <strong>⏳ تم حفظ إجاباتك محلياً — بانتظار المزامنة والتحقق</strong>
+            <div class="text-xs text-muted mt-1">أنت غير متصل بالإنترنت حالياً. سيتم إرسال إجاباتك لخادم التصحيح تلقائياً عند عودة الاتصال لحساب الدرجة الرسمية والـ XP.</div>
+          </div>
+          <span class="badge badge-warning">أوفلاين</span>
+        </div>
+        <div class="card" style="text-align:center;padding:2rem;">
+          <h2 class="mb-2">${esc(examTitle)}</h2>
+          <p class="text-sm text-muted mb-4">يمكنك متابعة حالة المحاولة من سجل الاختبارات.</p>
+          <a href="#/exams/history" class="btn btn-primary">${esc(t("examHistory"))}</a>
+        </div>`;
+      window.scrollTo({ top: 0, behavior: "smooth" });
+      return;
     }
 
-    await awardXp(earnedXp, `اختبار: ${examTitle} (${finalEval.percentage}%)`);
-    toast(
-      offlineSyncState.online
-        ? `تم تسليم الاختبار! حصلت على +${earnedXp} XP`
-        : `تم حفظ الاختبار محلياً (+${earnedXp} XP) وسيتزامن تلقائياً عند عودة الإنترنت!`,
-      offlineSyncState.online ? "success" : "warning"
-    );
-
-    renderGradedExamView(container, {
-      examTitle,
-      examId: exam.id,
-      evalRes: finalEval,
-      earnedXp,
-      savedOk,
-      celebrate: true,
-      backHref: "#/exams",
-      backLabel: t("backToExams")
-    }, "all");
+    container.innerHTML = `
+      <div class="card" style="text-align:center;padding:3rem 1.5rem;border-color:var(--border-strong);">
+        <div class="spinner" style="margin:0 auto 1.25rem;width:42px;height:42px;"></div>
+        <h2 class="mb-2">${ico("sparkles")} جاري تصحيح الإجابات والتحقق من النتيجة...</h2>
+        <p class="text-sm text-muted">يتم التصحيح وحفظ المحاولة وحساب XP بأمان عبر الخادم (Groq / Cloudflare Worker).</p>
+      </div>`;
     window.scrollTo({ top: 0, behavior: "smooth" });
+
+    try {
+      const serverRes = await submitAttemptViaWorker({
+        examId: exam.id,
+        clientAttemptId,
+        answers,
+        selfRatings,
+        mode: "exam",
+        subjectName: subjectLabel
+      });
+      clearExamDraft(draftUid, exam.id);
+      if (container.isConnected && serverRes.attemptId) {
+        window.history.replaceState(null, "", `#/exams/review/${encodeURIComponent(serverRes.attemptId)}`);
+      }
+      if (serverRes.stats && !serverRes.duplicate) {
+        applyServerStats(serverRes.stats, Number(serverRes.earnedXp || 0));
+      }
+      toast(
+        serverRes.duplicate
+          ? "تم عرض المحاولة المحفوظة مسبقاً."
+          : `تم تصحيح وتسليم الاختبار! حصلت على +${Number(serverRes.earnedXp || 0)} XP`,
+        "success"
+      );
+
+      const att = serverRes.attempt || {};
+      const verifiedEval = serverRes.evalRes || (
+        Array.isArray(att.questionsSnapshot)
+          ? evaluateExamAttempt(
+              att.questionsSnapshot.map((q) => normalizeQuestion(q)),
+              restoreAnswersFromMap(att.questionsSnapshot.map((q) => normalizeQuestion(q)), att.answersMap),
+              att.selfRatingsMap || {},
+              att.aiGradesMap || {}
+            )
+          : evaluateExamAttempt(questions, answers, selfRatings, {})
+      );
+
+      renderGradedExamView(container, {
+        examTitle: att.examTitle || examTitle,
+        examId: exam.id,
+        evalRes: verifiedEval,
+        earnedXp: Number(serverRes.earnedXp || 0),
+        savedOk: true,
+        celebrate: !serverRes.duplicate,
+        backHref: "#/exams",
+        backLabel: t("backToExams")
+      }, "all");
+      window.scrollTo({ top: 0, behavior: "smooth" });
+    } catch (err) {
+      console.error("[VETRION SEC] submitAttemptViaWorker failed:", err?.message || err);
+      toast(`تعذر تسليم وتصحيح الاختبار عبر الخادم: ${String(err?.message || err).slice(0, 180)}`, "error");
+      container.innerHTML = `
+        <div class="card" style="text-align:center;padding:2.5rem;border-color:rgba(255,99,132,.45);">
+          <h2 class="mb-2">تعذر إتمام التسليم عبر الخادم</h2>
+          <p class="text-sm text-muted mb-4">${esc(String(err?.message || err))}</p>
+          <div class="flex-row" style="justify-content:center;gap:10px;flex-wrap:wrap;">
+            <button type="button" class="btn btn-primary" id="retry-submit-worker-btn">إعادة المحاولة الآن</button>
+            <a href="#/exams" class="btn btn-secondary">${esc(t("backToExams"))}</a>
+          </div>
+        </div>`;
+      container.querySelector("#retry-submit-worker-btn")?.addEventListener("click", () => finalizeAndSaveExam());
+    }
   }
 
   function renderSelfReviewScreen(evalRes) {
@@ -4200,98 +4515,8 @@ async function renderExamRunner(container, examId) {
     cleanupInteractive();
     const mRoot = document.getElementById("modal-root");
     if (mRoot) mRoot.innerHTML = "";
-
-    const aiConfig = await loadAiConfig();
-    const hasAiEssayCandidate = aiConfig.enabled !== false && questions.some((q, qIdx) => {
-      if (AI_GRADABLE_TYPES.has(q.type)) return serializeAnsForAi(answers[qIdx]) && canAiGradeEssay(q);
-      if (q.type === "passage") {
-        const subArr = Array.isArray(answers[qIdx]) ? answers[qIdx] : [];
-        return q.subQuestions.some((sq, sIdx) => AI_GRADABLE_TYPES.has(sq.type) && serializeAnsForAi(subArr[sIdx]) && canAiGradeEssay(sq));
-      }
-      return false;
-    });
-
-    if (hasAiEssayCandidate) {
-      if (!offlineSyncState.online) {
-        const examTitle = pick(exam, "title");
-        const maxXp = exam.xpReward !== undefined && exam.xpReward !== null ? Math.max(0, Number(exam.xpReward)) : 80;
-        const previewEval = evaluateExamAttempt(questions, answers, selfRatings, {});
-        const draftPayload = buildExamAttemptPayload({
-          exam,
-          examTitle,
-          questions,
-          answers,
-          selfRatings,
-          aiGrades: {},
-          evalRes: previewEval,
-          earnedXp: 0
-        });
-        enqueuePendingEssayAttempt({
-          localId: `offline_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`,
-          uid: state.user.uid,
-          userName: state.profile?.fullName || "",
-          examId: exam.id || "",
-          subjectId: exam.subjectId || "",
-          subjectLabel,
-          examType: exam.examType || "quiz",
-          durationMinutes: exam.durationMinutes || 0,
-          examTitle,
-          maxXp,
-          questionsSnapshot: draftPayload.questionsSnapshot,
-          answersMap: draftPayload.answersMap,
-          selfRatingsMap: selfRatings || {},
-          createdAtIso: new Date().toISOString()
-        });
-        clearExamDraft(draftUid, exam.id);
-        toast("أنت أوفلاين — تم حفظ إجاباتك وسيتم تصحيح المقالي بالذكاء الاصطناعي فور عودة الإنترنت.", "warning");
-
-        renderGradedExamView(container, {
-          examTitle,
-          examId: exam.id,
-          evalRes: previewEval,
-          earnedXp: 0,
-          savedOk: true,
-          celebrate: false,
-          backHref: "#/exams/history",
-          backLabel: t("examHistory")
-        }, "all");
-        const banner = document.createElement("div");
-        banner.className = "pending-sync-banner";
-        banner.innerHTML = `
-          <div>
-            <strong>⏳ الأسئلة المقالية معلقة للتصحيح بالذكاء الاصطناعي</strong>
-            <div class="text-xs text-muted mt-1">أنت غير متصل بالإنترنت حالياً — تم حفظ إجاباتك بالكامل على جهازك، وبمجرد عودة الاتصال سيتم تصحيح المقالي تلقائياً ورفع النتيجة والـ XP إلى حسابك.</div>
-          </div>
-          <span class="badge badge-warning">أوفلاين</span>`;
-        container.prepend(banner);
-        window.scrollTo({ top: 0, behavior: "smooth" });
-        return;
-      }
-
-      container.innerHTML = `
-        <div class="card" style="text-align:center;padding:3rem 1.5rem;border-color:var(--border-strong);">
-          <div class="spinner" style="margin:0 auto 1.25rem;width:42px;height:42px;"></div>
-          <h2 class="mb-2">${ico("sparkles")} جاري تصحيح الإجابات بالذكاء الاصطناعي...</h2>
-          <p class="text-sm text-muted">يقوم النموذج الذكي (${esc(aiConfig.provider === "openrouter" ? aiConfig.openrouterModel : aiConfig.model || "Gemini 2.5 Flash")}) بتقييم إجاباتك ومقارنتها بالإجابة النموذجية، لحظات قليلة وتظهر النتيجة كاملة.</p>
-        </div>`;
-      window.scrollTo({ top: 0, behavior: "smooth" });
-      try {
-        const aiRes = await gradeExamEssaysWithAi(questions, answers, aiConfig, {
-          subjectName: subjectLabel,
-          examTitle: pick(exam, "title")
-        });
-        aiGrades = aiRes.grades || {};
-      } catch (err) {
-        console.error("AI grading failed:", err);
-        toast(`تعذر التصحيح بالذكاء الاصطناعي (${String(err?.message || err).slice(0, 120)}) — تم التحويل للتقييم الذاتي.`, "warning");
-      }
-    }
-
-    const initialEval = evaluateExamAttempt(questions, answers, selfRatings, aiGrades);
-    if (initialEval.pendingSelfReviewItems.length > 0) {
-      renderSelfReviewScreen(initialEval);
-      return;
-    }
+    // Phase 2 security: ALL grading (objective + Groq essay), attempt creation,
+    // idempotency, and XP calculation happen server-side in vetrion-api Worker.
     await finalizeAndSaveExam();
   }
 
@@ -4801,6 +5026,19 @@ const renderStudyQuizRunner = createStudyRunner({
   squad: { MASCOTS, MASCOT_IDS, getMascot, getActiveMascotId, setActiveMascotId, renderMascot, squadRowHtml, squadPickerHtml, drawGameLine, resetGameDialogueDecks },
   awardXp, xpPop, getStudyHearts, loadAiConfig,
   callAi: callAiProvider,
+  submitAttemptViaWorker,
+  gradeStudyItemViaWorker,
+  applyServerStats,
+  enqueueOfflineAttempt: enqueuePendingEssayAttempt,
+  generateClientAttemptId,
+  isOnline: () => offlineSyncState.online,
+  gradeEssaysViaWorker: async (items, cfg, meta, timeoutMs = 20000) => {
+    const res = await callGroqViaWorker(items, cfg, meta, timeoutMs);
+    return {
+      ...res,
+      grades: reconcileAiGradesWithItems(res.grades, items, res.modelUsed)
+    };
+  },
   confetti: launchConfetti,
   playSound: playStudySound,
   getSound: () => studySoundEnabled,
@@ -6360,7 +6598,7 @@ function renderSingleBuilderFieldsHtml(draft, prefix = "main", isSub = false, su
 async function renderAdminExams(container, selectedExamId = null) {
   const [subSnap, examSnap] = await Promise.all([
     getDocs(collection(db, "subjects")).catch(() => ({ docs: [] })),
-    getDocs(collection(db, "exams")).catch(() => ({ docs: [] }))
+    getDocs(isAdmin() ? collection(db, "exams") : query(collection(db, "exams"), where("isPublished", "==", true))).catch(() => ({ docs: [] }))
   ]);
 
   const subjects = sortByOrder(subSnap.docs.map((d) => ({ id: d.id, ...d.data() })));
@@ -6373,7 +6611,14 @@ async function renderAdminExams(container, selectedExamId = null) {
       ? selectedExamId
       : exams[0]?.id || "";
   const activeExam = exams.find((e) => e.id === activeExamId) || null;
-  const rawQuestions = Array.isArray(activeExam?.questions) ? activeExam.questions : [];
+  let keyQuestions = null;
+  if (activeExam) {
+    const keySnap = await getDoc(doc(db, "examAnswerKeys", activeExam.id)).catch(() => null);
+    if (keySnap && keySnap.exists() && Array.isArray(keySnap.data()?.questions)) {
+      keyQuestions = keySnap.data().questions;
+    }
+  }
+  const rawQuestions = keyQuestions || (Array.isArray(activeExam?.questions) ? activeExam.questions : []);
   const questions = rawQuestions.map((q) => normalizeQuestion(q));
   const activeStats = getExamStats({ questions });
 
@@ -6393,7 +6638,10 @@ async function renderAdminExams(container, selectedExamId = null) {
     <div class="card mb-6">
       <div class="card-header flex-wrap" style="gap:10px;">
         <h2 class="card-title">+ إنشاء اختبار جديد</h2>
-        <button type="button" class="btn btn-primary btn-sm" id="open-mock-gen-btn" ${exams.length === 0 ? "disabled" : ""}>${ico("sparkles", "ico-sm")} إنشاء امتحان شامل (محاكاة)</button>
+        <div class="flex-row flex-wrap" style="gap:8px;">
+          <button type="button" class="btn btn-outline btn-sm" id="migrate-legacy-exams-btn" ${exams.length === 0 ? "disabled" : ""}>🔒 ترحيل الامتحانات القديمة</button>
+          <button type="button" class="btn btn-primary btn-sm" id="open-mock-gen-btn" ${exams.length === 0 ? "disabled" : ""}>${ico("sparkles", "ico-sm")} إنشاء امتحان شامل (محاكاة)</button>
+        </div>
       </div>
       <form id="create-exam-form" class="grid grid-cols-4">
         <select name="subjectId" class="form-control" required>
@@ -6423,6 +6671,7 @@ async function renderAdminExams(container, selectedExamId = null) {
                 <span class="badge badge-gold">${st.itemCount} سؤال</span>
                 <span class="badge badge-neutral">${ex.xpReward !== undefined && ex.xpReward !== null ? Number(ex.xpReward) : 80} XP</span>
                 <span class="badge ${ex.isPublished ? "badge-success" : "badge-warning"}">${ex.isPublished ? "منشور للطلاب" : "مسودة مخفية"}</span>
+                <span class="badge ${ex.hasSeparatedAnswerKeys === true ? "badge-success" : "badge-warning"}">${ex.hasSeparatedAnswerKeys === true ? "مفاتيح مؤمّنة ✓" : "قديم — يحتاج ترحيل"}</span>
               </div>
               <div class="flex-row flex-wrap">
                 <button type="button" class="btn btn-outline btn-sm" data-sel-exam="${esc(ex.id)}">${esc(t("manageQuestions"))}</button>
@@ -6773,7 +7022,7 @@ async function renderAdminExams(container, selectedExamId = null) {
         ? rawQuestions.map((item, i) => (i === editingIdx ? cleaned : item))
         : [...rawQuestions, cleaned];
 
-      await updateDoc(doc(db, "exams", activeExam.id), { questions: nextQuestions });
+      await saveExamQuestionsSecurely(activeExam.id, nextQuestions);
       toast(editingIdx !== null ? "تم تحديث السؤال بنجاح!" : "تمت إضافة السؤال!", "success");
       renderAdminExams(container, activeExam.id);
     };
@@ -6891,7 +7140,7 @@ async function renderAdminExams(container, selectedExamId = null) {
         const tmp = nextQuestions[idx];
         nextQuestions[idx] = nextQuestions[next];
         nextQuestions[next] = tmp;
-        await updateDoc(doc(db, "exams", activeExam.id), { questions: nextQuestions });
+        await saveExamQuestionsSecurely(activeExam.id, nextQuestions);
         renderAdminExams(container, activeExam.id);
       };
     });
@@ -6900,7 +7149,7 @@ async function renderAdminExams(container, selectedExamId = null) {
       b.onclick = async () => {
         const idx = Number(b.dataset.delQ);
         const nextQuestions = rawQuestions.filter((_, i) => i !== idx);
-        await updateDoc(doc(db, "exams", activeExam.id), { questions: nextQuestions });
+        await saveExamQuestionsSecurely(activeExam.id, nextQuestions);
         toast(t("save"), "success");
         renderAdminExams(container, activeExam.id);
       };
@@ -7109,7 +7358,9 @@ async function renderAdminExams(container, selectedExamId = null) {
         });
         if (finalBuild.actualCount === 0) return toast("لا توجد أسئلة مطابقة للاختيار.", "warning");
 
-        const ref = await addDoc(collection(db, "exams"), {
+        const ref = doc(collection(db, "exams"));
+        const mockBatch = writeBatch(db);
+        mockBatch.set(ref, {
           subjectId: selectedSubId,
           examType: "mock_final",
           isMockExam: true,
@@ -7125,10 +7376,17 @@ async function renderAdminExams(container, selectedExamId = null) {
           xpReward,
           studyHearts,
           isPublished,
-          questions: finalBuild.questions,
+          hasSeparatedAnswerKeys: true,
+          questions: stripAnswerKeysFromQuestions(finalBuild.questions),
           createdBy: state.user.uid,
           createdAt: serverTimestamp()
         });
+        mockBatch.set(doc(db, "examAnswerKeys", ref.id), {
+          questions: finalBuild.questions,
+          updatedAt: serverTimestamp(),
+          updatedBy: state.user.uid
+        });
+        await mockBatch.commit();
         close();
         toast(`تم إنشاء الامتحان الشامل (${finalBuild.actualCount} سؤال من ${chosenExams.length} شابتر) بنجاح!`, "success");
         renderAdminExams(container, ref.id);
@@ -7143,11 +7401,60 @@ async function renderAdminExams(container, selectedExamId = null) {
     });
   });
 
+  container.querySelector("#migrate-legacy-exams-btn")?.addEventListener("click", async (ev) => {
+    const btn = ev.currentTarget;
+    if (!window.confirm("سيتم نقل مفاتيح وإجابات جميع الامتحانات القديمة إلى examAnswerKeys وإزالة الإجابات من نسخة الطلاب في exams. متابعة؟")) return;
+    btn.disabled = true;
+    btn.textContent = "جاري الترحيل...";
+    let migrated = 0;
+    let skipped = 0;
+    try {
+      for (const ex of exams) {
+        const keyRef = doc(db, "examAnswerKeys", ex.id);
+        const keySnap = await getDoc(keyRef).catch(() => null);
+        const hasKeyDoc = Boolean(keySnap && keySnap.exists() && Array.isArray(keySnap.data()?.questions));
+        if (ex.hasSeparatedAnswerKeys === true && hasKeyDoc) {
+          skipped += 1;
+          continue;
+        }
+        const sourceQs = hasKeyDoc
+          ? keySnap.data().questions
+          : (Array.isArray(ex.questions) ? ex.questions : []);
+        const cleanFull = sourceQs.map((q) => cleanQuestionForStorage(q));
+        const studentSafe = stripAnswerKeysFromQuestions(cleanFull);
+        const migBatch = writeBatch(db);
+        migBatch.set(keyRef, {
+          questions: cleanFull,
+          migratedFromLegacy: true,
+          updatedAt: serverTimestamp(),
+          updatedBy: state.user?.uid || ""
+        });
+        migBatch.update(doc(db, "exams", ex.id), {
+          questions: studentSafe,
+          hasSeparatedAnswerKeys: true,
+          updatedAt: serverTimestamp()
+        });
+        await migBatch.commit();
+        migrated += 1;
+      }
+      await logAudit("LEGACY_EXAMS_MIGRATED", "exams", "bulk", { migrated, skipped });
+      toast(`تم ترحيل ${migrated} امتحان بنجاح (${skipped} مؤمّن مسبقاً).`, "success");
+      renderAdminExams(container, activeExamId);
+    } catch (err) {
+      console.error("[VETRION SEC] legacy migration failed:", err);
+      toast(`فشل ترحيل بعض الامتحانات: ${mapError(err)}`, "error");
+      btn.disabled = false;
+      btn.textContent = "🔒 ترحيل الامتحانات القديمة";
+    }
+  });
+
   container.querySelector("#create-exam-form").onsubmit = async (e) => {
     e.preventDefault();
     const d = Object.fromEntries(new FormData(e.target));
     const sub = subjects.find((s) => s.id === d.subjectId);
-    const ref = await addDoc(collection(db, "exams"), {
+    const ref = doc(collection(db, "exams"));
+    const createBatch = writeBatch(db);
+    createBatch.set(ref, {
       subjectId: d.subjectId,
       academicYearId: sub?.academicYearId || "",
       examType: d.examType || "quiz",
@@ -7157,10 +7464,17 @@ async function renderAdminExams(container, selectedExamId = null) {
       xpReward: Math.max(0, Number(d.xpReward ?? 80)),
       studyHearts: getStudyHearts({ studyHearts: d.studyHearts }),
       isPublished: true,
+      hasSeparatedAnswerKeys: true,
       questions: [],
       createdBy: state.user.uid,
       createdAt: serverTimestamp()
     });
+    createBatch.set(doc(db, "examAnswerKeys", ref.id), {
+      questions: [],
+      updatedAt: serverTimestamp(),
+      updatedBy: state.user.uid
+    });
+    await createBatch.commit();
     toast("تم إنشاء الاختبار!", "success");
     renderAdminExams(container, ref.id);
   };
@@ -7242,7 +7556,11 @@ async function renderAdminExams(container, selectedExamId = null) {
   }));
 
   container.querySelectorAll("[data-del-exam]").forEach((b) => (b.onclick = async () => {
-    await deleteDoc(doc(db, "exams", b.dataset.delExam));
+    const delId = b.dataset.delExam;
+    const delBatch = writeBatch(db);
+    delBatch.delete(doc(db, "exams", delId));
+    delBatch.delete(doc(db, "examAnswerKeys", delId));
+    await delBatch.commit();
     toast(t("save"), "success");
     renderAdminExams(container);
   }));
@@ -7575,7 +7893,7 @@ async function renderAdminExams(container, selectedExamId = null) {
           const nextQuestions = mode === "replace" ? cleanBatch : [...rawQuestions, ...cleanBatch];
           saveBtn.disabled = true;
           try {
-            await updateDoc(doc(db, "exams", activeExam.id), { questions: nextQuestions });
+            await saveExamQuestionsSecurely(activeExam.id, nextQuestions);
             close();
             const importedStats = getExamStats({ questions: cleanBatch });
             toast(`تم استيراد ${importedStats.itemCount} سؤال بنجاح!`, "success");

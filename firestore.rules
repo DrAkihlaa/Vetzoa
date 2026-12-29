@@ -22,19 +22,21 @@ service cloud.firestore {
       return isApproved() && userDoc().role == 'super_admin';
     }
 
-    // 1. المستخدمون (السماح للمعتمدين بقراءة الأعضاء للائحة الشرف وعائلة الأخلّاء)
+    // 1. المستخدمون (منع تعديل الصلاحيات أو الحالة أو stats/XP مباشرة من المتصفح)
     match /users/{uid} {
       allow read: if isSignedIn() && (request.auth.uid == uid || isApproved());
 
       allow create: if isSignedIn()
         && request.auth.uid == uid
         && request.resource.data.role == 'student'
-        && request.resource.data.accountStatus == 'pending';
+        && request.resource.data.accountStatus == 'pending'
+        && request.resource.data.stats.xp == 0
+        && request.resource.data.stats.level == 1;
 
       allow update: if (
           isSignedIn()
           && request.auth.uid == uid
-          && !request.resource.data.diff(resource.data).affectedKeys().hasAny(['role', 'permissions', 'accountStatus'])
+          && !request.resource.data.diff(resource.data).affectedKeys().hasAny(['role', 'permissions', 'accountStatus', 'stats', 'completedLectureIds', 'awardedLectureIds'])
         )
         || isSuperAdmin()
         || (isAdmin() && !request.resource.data.diff(resource.data).affectedKeys().hasAny(['role', 'permissions']));
@@ -49,7 +51,7 @@ service cloud.firestore {
       allow write: if isAdmin();
     }
 
-    // 3. الفصول والمواد والمحاضرات والإعلانات والامتحانات
+    // 3. الفصول والمواد والمحاضرات والإعلانات
     match /semesters/{docId} {
       allow read: if isApproved();
       allow write: if isAdmin();
@@ -70,25 +72,40 @@ service cloud.firestore {
       allow write: if isAdmin();
     }
 
+    // 4. الامتحانات (نسخة الطالب فقط — المنشورة فقط للطلاب، والمخفية للأدمن فقط)
     match /exams/{docId} {
-      allow read: if isApproved();
+      allow read: if (isApproved() && resource.data.isPublished == true) || isAdmin();
       allow write: if isAdmin();
     }
 
-    // 4. محاولات ونتائج اختبارات الطلاب
-    match /examAttempts/{docId} {
-      allow read: if isApproved() && (resource.data.uid == request.auth.uid || isAdmin());
-      allow create: if isApproved() && request.resource.data.uid == request.auth.uid;
-      allow update, delete: if isAdmin();
+    // 5. مفاتيح ونماذج إجابات الامتحانات (أدمن و Cloudflare Worker فقط — ممنوعة تمامًا على الطلاب)
+    match /examAnswerKeys/{docId} {
+      allow read, write: if isAdmin();
     }
 
-    // 5. إعدادات المنصة (مثل إعدادات الذكاء الاصطناعي)
+    // 6. محاولات ونتائج اختبارات الطلاب (الإنشاء عبر Cloudflare Worker الموثوق فقط — ممنوع التزوير من المتصفح)
+    match /examAttempts/{docId} {
+      allow read: if isApproved() && (resource.data.uid == request.auth.uid || isAdmin());
+      allow create, update, delete: if isAdmin();
+    }
+
+    // 7. رسائل التشجيع (قراءة للمستلم أو الأدمن، تعديل علامة القراءة فقط للمستلم)
+    match /encouragements/{docId} {
+      allow read: if isApproved() && (resource.data.toUid == request.auth.uid || isAdmin());
+      allow create, delete: if isAdmin();
+      allow update: if isAdmin()
+        || (isApproved()
+            && resource.data.toUid == request.auth.uid
+            && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['readAt', 'read', 'seenAt']));
+    }
+
+    // 8. إعدادات المنصة (إعدادات غير سرية بعد إزالة مفاتيح Groq)
     match /appSettings/{docId} {
       allow read: if isApproved();
       allow write: if isAdmin();
     }
 
-    // 6. سجل التدقيق
+    // 9. سجل التدقيق
     match /auditLogs/{docId} {
       allow read, create: if isAdmin();
       allow update, delete: if false;

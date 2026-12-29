@@ -291,7 +291,21 @@ export function normalizeQuestion(raw, { allowPassage = true } = {}) {
           left: String(p?.left ?? p?.a ?? p?.term ?? "").trim(),
           right: String(p?.right ?? p?.b ?? p?.match ?? "").trim()
         })).filter((p) => p.left || p.right)
-      : [{ left: "", right: "" }, { left: "", right: "" }];
+      : [];
+    // Support student-safe stripped matching questions (leftItems + sorted rightOptions, no pair mapping)
+    if (pairs.length === 0 && Array.isArray(src.leftItems) && src.leftItems.length > 0) {
+      return {
+        type: "match",
+        q: prompt || "وصّل بين العمود (أ) وما يناسبه من العمود (ب):",
+        imageUrl,
+        leftItems: src.leftItems.map((x) => String(x ?? "").trim()),
+        rightOptions: Array.isArray(src.rightOptions) ? src.rightOptions.map((x) => String(x ?? "").trim()).filter(Boolean) : [],
+        pairs: [],
+        points,
+        explanation,
+        ...srcMeta
+      };
+    }
     return {
       type: "match",
       q: prompt || "وصّل بين العمود (أ) وما يناسبه من العمود (ب):",
@@ -449,6 +463,104 @@ export function cleanQuestionForStorage(q) {
     };
   }
   return { ...norm, ...srcMeta };
+}
+
+/**
+ * Strip all answer keys, keywords, acceptedAnswers, model images, and explanations
+ * so the student-facing `exams/{examId}` document never exposes solutions before submission.
+ */
+export function stripAnswerKeysFromQuestion(q) {
+  const norm = normalizeQuestion(q);
+  const srcMeta = {};
+  if (q && q.sourceExamId) srcMeta.sourceExamId = String(q.sourceExamId);
+  if (q && q.sourceTitle) srcMeta.sourceTitle = String(q.sourceTitle);
+
+  if (norm.type === "passage") {
+    return {
+      type: "passage",
+      title: norm.title,
+      passage: norm.passage,
+      imageUrl: norm.imageUrl,
+      ...srcMeta,
+      subQuestions: (norm.subQuestions || []).map((sq) => stripAnswerKeysFromQuestion({ ...sq, ...srcMeta }))
+    };
+  }
+
+  const base = {
+    type: norm.type,
+    q: norm.q,
+    imageUrl: norm.imageUrl,
+    points: norm.points,
+    ...srcMeta
+  };
+
+  if (norm.type === "mcq") return { ...base, options: [...(norm.options || [])] };
+  if (norm.type === "tf") return { ...base };
+  if (norm.type === "match") {
+    const pairs = Array.isArray(norm.pairs) ? norm.pairs : [];
+    const leftItems = pairs.length > 0
+      ? pairs.map((p) => String(p.left ?? "").trim())
+      : (Array.isArray(norm.leftItems) ? norm.leftItems.map((x) => String(x ?? "").trim()) : []);
+    const rightOptions = pairs.length > 0
+      ? [...new Set(pairs.map((p) => String(p.right ?? "").trim()).filter(Boolean))].sort((a, b) => a.localeCompare(b))
+      : (Array.isArray(norm.rightOptions) ? [...norm.rightOptions] : []);
+    return {
+      ...base,
+      leftItems,
+      rightOptions
+    };
+  }
+  if (norm.type === "term") return { ...base };
+  if (norm.type === "location") {
+    return {
+      ...base,
+      items: (norm.items || []).map((it) => ({ structure: it.structure }))
+    };
+  }
+  if (norm.type === "labeling") {
+    return {
+      ...base,
+      labels: (norm.labels || []).map((l) => ({
+        num: l.num,
+        hint: l.hint || "",
+        ...(l.x !== undefined ? { x: l.x } : {}),
+        ...(l.y !== undefined ? { y: l.y } : {})
+      }))
+    };
+  }
+  if (norm.type === "table") {
+    return {
+      ...base,
+      columns: [...(norm.columns || [])],
+      rows: (norm.rows || []).map((r) => ({
+        givenFirst: Boolean(r.givenFirst),
+        cells: (norm.columns || []).map((_, ci) => (r.givenFirst && ci === 0 ? String((r.cells || [])[ci] ?? "") : ""))
+      }))
+    };
+  }
+  if (norm.type === "drawing") return { ...base };
+  if (norm.type === "essay") {
+    return {
+      ...base,
+      subFormat: norm.subFormat || "",
+      fields: Array.isArray(norm.fields) ? [...norm.fields] : [],
+      gradingMode: norm.gradingMode || "ai"
+    };
+  }
+  return base;
+}
+
+export function stripAnswerKeysFromQuestions(questions) {
+  return (Array.isArray(questions) ? questions : []).map((q) => stripAnswerKeysFromQuestion(q));
+}
+
+export function generateClientAttemptId(prefix = "att") {
+  try {
+    if (typeof crypto !== "undefined" && typeof crypto.randomUUID === "function") {
+      return `${prefix}_${crypto.randomUUID()}`;
+    }
+  } catch { /* fallback below */ }
+  return `${prefix}_${Date.now()}_${Math.random().toString(36).slice(2, 12)}`;
 }
 
 /**
@@ -698,12 +810,12 @@ export function suggestEssayMatchRatio(userAnswer, modelAnswer) {
 
 export const DEFAULT_AI_CONFIG = {
   enabled: true,
-  provider: "firebase_ai",
+  provider: "groq",
   model: "gemini-2.5-flash",
   appCheckSiteKey: "",
   geminiKey: "",
   groqModel: "openai/gpt-oss-120b",
-  groqKey: "",
+  groqWorkerUrl: "",
   openrouterModel: "meta-llama/llama-3.3-70b-instruct:free",
   openrouterKey: "",
   customEndpoint: "",
