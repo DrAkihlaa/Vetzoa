@@ -181,7 +181,16 @@ export function createStudyRunner(app) {
     const subSnap = exam.subjectId ? await api.getDoc(api.doc(api.db, "subjects", exam.subjectId)).catch(() => null) : null;
     const subject = subSnap && subSnap.exists() ? subSnap.data() : null;
     const subjectLabel = subject ? [subject.code, subject.nameAr, subject.nameEn].filter(Boolean).join(" — ") : "";
-    const questions = (Array.isArray(exam.questions) ? exam.questions : []).map((q) => normalizeQuestion(q));
+    let hasPracticePack = false;
+    let sourceQuestions = Array.isArray(exam.questions) ? exam.questions : [];
+    if (exam.allowOfflineStudy === true) {
+      const packSnap = await api.getDoc(api.doc(api.db, "examPracticePacks", examId)).catch(() => null);
+      if (packSnap && packSnap.exists() && Array.isArray(packSnap.data()?.questions) && packSnap.data().questions.length > 0) {
+        sourceQuestions = packSnap.data().questions;
+        hasPracticePack = true;
+      }
+    }
+    const questions = sourceQuestions.map((q) => normalizeQuestion(q));
     const items = flattenItems(questions, t("passageLabel"));
     if (!container.isConnected) return;
     if (items.length === 0) return emptyView("لا توجد أسئلة مضافة في هذا الاختبار بعد.");
@@ -362,6 +371,11 @@ export function createStudyRunner(app) {
             toast("🐰 توتو: رجّعنا قلب للمريض بسبب الكومبو! ❤️", "success");
           }
         }
+      } else if (grade.status === "offline_saved") {
+        // Offline with separated answer keys: save answer without leaking solutions,
+        // without losing hearts, and without granting fake XP or combo.
+        fx = "hit"; app.playSound("partial");
+        setCallout(companionId, "think", "تم حفظ إجابتك أوفلاين! هنصححها ونحسب الـ XP أول ما النت يرجع.");
       } else if (grade.status === "partial") {
         wrongStreak = 0;
         S.damage[key] = Math.max(S.damage[key] || 0, 0.5);
@@ -402,9 +416,21 @@ export function createStudyRunner(app) {
       if (!retry) setFirstAnswer(item, value);
       if (skip) return applyOutcome(gradeSingleQuestion(q, null), { skipped: true, xpBefore });
 
-      // Phase 2 security: when answer keys are separated into examAnswerKeys/{examId},
-      // grade EVERY question type server-side on the Worker and reveal the answer only after answering.
-      if (exam.hasSeparatedAnswerKeys === true && typeof app.gradeStudyItemViaWorker === "function") {
+      // Phase 2 security:
+      // - If admin opted into `allowOfflineStudy` and `examPracticePacks/{examId}` is available,
+      //   grade deterministically in 0ms locally (works both ONLINE & OFFLINE!).
+      //   Official XP is still awarded ONLY server-side by the Worker on finish().
+      // - Otherwise (official exams), grade server-side on the Worker and never expose keys.
+      const onlineNow = typeof app.isOnline === "function" ? app.isOnline() : (typeof navigator === "undefined" || navigator.onLine !== false);
+      if (!hasPracticePack && exam.hasSeparatedAnswerKeys === true && typeof app.gradeStudyItemViaWorker === "function") {
+        if (!onlineNow) {
+          return applyOutcome({
+            status: "offline_saved",
+            earnedPoints: 0,
+            maxPoints: Number(q.points || 1),
+            feedbackNote: "تم حفظ إجابتك محلياً — سيتم التصحيح وحساب XP تلقائياً عند عودة الإنترنت."
+          }, { xpBefore });
+        }
         S.phase = "checking"; renderStep();
         if (!aiConfig) aiConfig = await app.loadAiConfig();
         try {
@@ -439,9 +465,10 @@ export function createStudyRunner(app) {
       }
 
       if (["essay", "table", "term", "location", "labeling"].includes(q.type) && canAiGradeEssay(q)) {
-        S.phase = "checking"; renderStep();
-        if (!aiConfig) aiConfig = await app.loadAiConfig();
-        if (aiConfig.enabled !== false) {
+        if (onlineNow) {
+          S.phase = "checking"; renderStep();
+          if (!aiConfig) aiConfig = await app.loadAiConfig();
+          if (aiConfig.enabled !== false) {
           try {
             const modelAnswer = q.type === "table"
               ? (q.rows || []).map((r) => (q.columns || []).map((c, i) => `${c}: ${(r.cells || [])[i] || ""}`).join(" | ")).join("\n")
@@ -467,6 +494,7 @@ export function createStudyRunner(app) {
           } catch (err) {
             console.error("[VETRION AI] study-game grading failed:", err?.message || err, err);
             if (alive) toast(`تعذر تصحيح AI (${String(err?.message || err).slice(0, 120)}) — قيّم إجابتك بنفسك`, "warning");
+          }
           }
         }
         if (!alive) return;
@@ -867,9 +895,18 @@ export function createStudyRunner(app) {
     function drawerHtml(q) {
       const explain = q.explanation ? `<div class="study-fb-exp"><strong>💡 الشرح:</strong> ${esc(q.explanation)}</div>` : "";
       if (S.phase === "answering") return `<div class="study-drawer state-idle"><div class="study-drawer-inner"><button type="button" class="btn btn-secondary" id="st-skip-btn">تخطي</button><button type="button" class="btn btn-primary study-cta" id="st-check-btn" ${hasInput(q) ? "" : "disabled"}>${ico("check", "ico-sm")} تحقق من الإجابة</button></div></div>`;
-      if (S.phase === "checking") return `<div class="study-drawer state-checking"><div class="study-drawer-inner" style="justify-content:center;gap:14px;"><div class="spinner" style="width:28px;height:28px;"></div><strong>جاري تصحيح AI...</strong></div></div>`;
+      if (S.phase === "checking") {
+        const isAiType = ["essay", "table", "term", "location", "labeling"].includes(q.type);
+        const label = isAiType ? "جاري تصحيح AI..." : "جاري التحقق من الإجابة...";
+        return `<div class="study-drawer state-checking"><div class="study-drawer-inner" style="justify-content:center;gap:14px;"><div class="spinner" style="width:28px;height:28px;"></div><strong>${label}</strong></div></div>`;
+      }
       if (S.phase === "await_self") return `<div class="study-drawer state-partial"><div class="study-drawer-inner study-drawer-col"><div class="study-fb-body"><strong>قارن إجابتك بالإجابة النموذجية</strong>${correctAnswerHtml(q, S.grade)}${explain}</div><div class="self-grade-group"><button type="button" class="self-grade-btn active-full" data-st-rate="1">✓ صح كاملة</button><button type="button" class="self-grade-btn active-partial" data-st-rate="0.5">◐ صح جزئي</button><button type="button" class="self-grade-btn active-zero" data-st-rate="0">✕ غلط، هعيدها</button></div></div></div>`;
       const st = S.grade?.status || "wrong";
+      if (st === "offline_saved") {
+        const last = S.index >= S.queue.length - 1;
+        const label = !last ? "السؤال التالي ←" : "حفظ الجولة للمزامنة ←";
+        return `<div class="study-drawer state-partial animate-drawer"><div class="study-drawer-inner study-drawer-fb"><div class="study-fb-body"><div class="study-fb-head"><div class="study-fb-badge">⏳</div><div class="study-fb-mascot">${squad.renderMascot(companionId, "think", 54)}</div><div class="study-fb-title-wrap"><span class="study-fb-char-tag">وضع الأوفلاين • محفوظ محلياً</span><h3 class="study-fb-title">تم حفظ إجابتك — هتتصحح أول ما النت يرجع</h3></div></div><p class="text-xs text-muted" style="margin:6px 0 0;">حفاظاً على أمان نماذج الإجابة، بيتم التصحيح وحساب XP عبر السيرفر فور عودة الاتصال.</p></div><button type="button" class="btn btn-primary study-cta" id="st-next-btn">${esc(label)}</button></div></div>`;
+      }
       const fbCharId = squadCallout?.charId || (st === "correct" ? (S.combo >= 3 ? "mimi" : companionId) : st === "partial" ? "pino" : "toto");
       const fbChar = getLead(fbCharId);
       const fbMood = squadCallout?.mood || (st === "correct" ? (S.combo >= 3 ? "excited" : "cheer") : st === "partial" ? "think" : "sad");

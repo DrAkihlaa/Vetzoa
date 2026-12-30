@@ -225,6 +225,10 @@ async function preloadOfflineContent(force = false) {
       getDocs(collection(db, "lectures")).catch(() => null),
       getDocs(collection(db, "announcements")).catch(() => null),
       getDocs(isAdmin() ? collection(db, "exams") : query(collection(db, "exams"), where("isPublished", "==", true))).catch(() => null),
+      getDocs(isAdmin()
+        ? collection(db, "examPracticePacks")
+        : query(collection(db, "examPracticePacks"), where("isPublished", "==", true), where("allowOfflineStudy", "==", true))
+      ).catch(() => null),
       getDocs(query(collection(db, "examAttempts"), where("uid", "==", state.user.uid))).catch(() => null),
       getDoc(doc(db, "appSettings", "ai")).catch(() => null)
     ]);
@@ -237,9 +241,17 @@ async function preloadOfflineContent(force = false) {
   }
 }
 
-async function saveExamQuestionsSecurely(examId, fullQuestions) {
+async function saveExamQuestionsSecurely(examId, fullQuestions, opts = {}) {
   const cleanFull = (Array.isArray(fullQuestions) ? fullQuestions : []).map((q) => cleanQuestionForStorage(q));
   const studentSafe = stripAnswerKeysFromQuestions(cleanFull);
+  let allowOfflineStudy = opts.allowOfflineStudy;
+  let isPublished = opts.isPublished;
+  if (allowOfflineStudy === undefined || isPublished === undefined) {
+    const exSnap = await getDoc(doc(db, "exams", examId)).catch(() => null);
+    const exData = exSnap && exSnap.exists() ? exSnap.data() : {};
+    if (allowOfflineStudy === undefined) allowOfflineStudy = exData.allowOfflineStudy === true;
+    if (isPublished === undefined) isPublished = exData.isPublished === true;
+  }
   const batch = writeBatch(db);
   batch.update(doc(db, "exams", examId), {
     questions: studentSafe,
@@ -251,6 +263,17 @@ async function saveExamQuestionsSecurely(examId, fullQuestions) {
     updatedAt: serverTimestamp(),
     updatedBy: state.user?.uid || ""
   });
+  if (allowOfflineStudy === true) {
+    batch.set(doc(db, "examPracticePacks", examId), {
+      questions: cleanFull,
+      allowOfflineStudy: true,
+      isPublished: Boolean(isPublished),
+      updatedAt: serverTimestamp(),
+      updatedBy: state.user?.uid || ""
+    });
+  } else {
+    batch.delete(doc(db, "examPracticePacks", examId));
+  }
   await batch.commit();
 }
 
@@ -6672,6 +6695,7 @@ async function renderAdminExams(container, selectedExamId = null) {
                 <span class="badge badge-neutral">${ex.xpReward !== undefined && ex.xpReward !== null ? Number(ex.xpReward) : 80} XP</span>
                 <span class="badge ${ex.isPublished ? "badge-success" : "badge-warning"}">${ex.isPublished ? "منشور للطلاب" : "مسودة مخفية"}</span>
                 <span class="badge ${ex.hasSeparatedAnswerKeys === true ? "badge-success" : "badge-warning"}">${ex.hasSeparatedAnswerKeys === true ? "مفاتيح مؤمّنة ✓" : "قديم — يحتاج ترحيل"}</span>
+                <span class="badge ${ex.allowOfflineStudy === true ? "badge-info" : "badge-neutral"}">${ex.allowOfflineStudy === true ? "أوفلاين ✓" : "رسمي • أونلاين"}</span>
               </div>
               <div class="flex-row flex-wrap">
                 <button type="button" class="btn btn-outline btn-sm" data-sel-exam="${esc(ex.id)}">${esc(t("manageQuestions"))}</button>
@@ -7514,11 +7538,14 @@ async function renderAdminExams(container, selectedExamId = null) {
                 <label class="form-label">مكافأة نقاط XP القصوى</label>
                 <input name="xpReward" type="number" min="0" class="form-control" value="${esc(ex.xpReward !== undefined && ex.xpReward !== null ? ex.xpReward : 80)}" />
               </div>
-              <div class="form-group">
-                <label class="form-label">❤️ قلوب وضع المذاكرة (0 = بدون قلوب)</label>
-                <input name="studyHearts" type="number" min="0" max="10" class="form-control" value="${esc(getStudyHearts(ex))}" />
-              </div>
+            <div class="form-group">
+              <label class="form-label">❤️ قلوب وضع المذاكرة (0 = بدون قلوب)</label>
+              <input name="studyHearts" type="number" min="0" max="10" class="form-control" value="${esc(getStudyHearts(ex))}" />
             </div>
+            <label class="flex-row mb-3" style="cursor:pointer;gap:8px;">
+              <input type="checkbox" name="allowOfflineStudy" ${ex.allowOfflineStudy === true ? "checked" : ""} />
+              <span class="text-sm"><strong>متاح لوضع اللعبة أوفلاين (تدريب)</strong> — يعرض الإجابات والتفسير فورًا (0ms) بدون نت مع بقاء الـ XP الرسمي من السيرفر فقط.</span>
+            </label>
             <div class="modal-footer">
               <button type="submit" class="btn btn-primary">${esc(t("save"))}</button>
             </div>
@@ -7528,7 +7555,9 @@ async function renderAdminExams(container, selectedExamId = null) {
             e.preventDefault();
             const d = Object.fromEntries(new FormData(e.target));
             const sub = subjects.find((s) => s.id === d.subjectId);
-            await updateDoc(doc(db, "exams", ex.id), {
+            const allowOfflineStudy = e.target.querySelector('[name="allowOfflineStudy"]')?.checked === true;
+            const metaBatch = writeBatch(db);
+            metaBatch.update(doc(db, "exams", ex.id), {
               subjectId: d.subjectId,
               academicYearId: sub?.academicYearId || ex.academicYearId || "",
               examType: d.examType || "quiz",
@@ -7536,8 +7565,25 @@ async function renderAdminExams(container, selectedExamId = null) {
               titleEn: d.titleAr.trim(),
               durationMinutes: Number(d.durationMinutes || 0),
               xpReward: Math.max(0, Number(d.xpReward ?? 80)),
-              studyHearts: getStudyHearts({ studyHearts: d.studyHearts })
+              studyHearts: getStudyHearts({ studyHearts: d.studyHearts }),
+              allowOfflineStudy
             });
+            if (allowOfflineStudy) {
+              const keySnap = await getDoc(doc(db, "examAnswerKeys", ex.id)).catch(() => null);
+              const fullQs = (keySnap && keySnap.exists() && Array.isArray(keySnap.data()?.questions))
+                ? keySnap.data().questions
+                : (Array.isArray(ex.questions) ? ex.questions : []);
+              metaBatch.set(doc(db, "examPracticePacks", ex.id), {
+                questions: fullQs.map((q) => cleanQuestionForStorage(q)),
+                allowOfflineStudy: true,
+                isPublished: ex.isPublished === true,
+                updatedAt: serverTimestamp(),
+                updatedBy: state.user?.uid || ""
+              });
+            } else {
+              metaBatch.delete(doc(db, "examPracticePacks", ex.id));
+            }
+            await metaBatch.commit();
             close();
             toast(t("save"), "success");
             renderAdminExams(container, ex.id);
@@ -7550,7 +7596,13 @@ async function renderAdminExams(container, selectedExamId = null) {
   container.querySelectorAll("[data-pub-exam]").forEach((b) => (b.onclick = async () => {
     const ex = exams.find((x) => x.id === b.dataset.pubExam);
     if (!ex) return;
-    await updateDoc(doc(db, "exams", ex.id), { isPublished: !ex.isPublished });
+    const nextPub = !ex.isPublished;
+    const pubBatch = writeBatch(db);
+    pubBatch.update(doc(db, "exams", ex.id), { isPublished: nextPub });
+    if (ex.allowOfflineStudy === true) {
+      pubBatch.set(doc(db, "examPracticePacks", ex.id), { isPublished: nextPub, allowOfflineStudy: true }, { merge: true });
+    }
+    await pubBatch.commit();
     toast(t("save"), "success");
     renderAdminExams(container, ex.id);
   }));
@@ -7560,6 +7612,7 @@ async function renderAdminExams(container, selectedExamId = null) {
     const delBatch = writeBatch(db);
     delBatch.delete(doc(db, "exams", delId));
     delBatch.delete(doc(db, "examAnswerKeys", delId));
+    delBatch.delete(doc(db, "examPracticePacks", delId));
     await delBatch.commit();
     toast(t("save"), "success");
     renderAdminExams(container);

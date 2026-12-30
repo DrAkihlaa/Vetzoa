@@ -83,6 +83,12 @@ service cloud.firestore {
       allow read, write: if isAdmin();
     }
 
+    // 5.5 حزم التدريب أوفلاين (يُنشأ فقط عندما يفعّل الأدمن allowOfflineStudy صراحةً لامتحان تدريبي منشور)
+    match /examPracticePacks/{docId} {
+      allow read: if (isApproved() && resource.data.isPublished == true && resource.data.allowOfflineStudy == true) || isAdmin();
+      allow write: if isAdmin();
+    }
+
     // 6. محاولات ونتائج اختبارات الطلاب (الإنشاء عبر Cloudflare Worker الموثوق فقط — ممنوع التزوير من المتصفح)
     match /examAttempts/{docId} {
       allow read: if isApproved() && (resource.data.uid == request.auth.uid || isAdmin());
